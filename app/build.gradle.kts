@@ -10,8 +10,9 @@ android {
         applicationId = "home.pocketprinter"
         minSdk = 33 // ponytail: Android 13+ only, avoids the old Bluetooth APIs and location permission
         targetSdk = 36
-        versionCode = 4
-        versionName = "2.1"
+        testInstrumentationRunner = "home.pocketprinter.PinchCheck"
+        versionCode = 5
+        versionName = "2.2"
     }
     buildFeatures { compose = true }
     testOptions { unitTests.isReturnDefaultValues = true }

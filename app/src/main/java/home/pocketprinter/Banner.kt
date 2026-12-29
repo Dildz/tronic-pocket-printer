@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
@@ -31,6 +32,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke as Outline
 private const val MAX_BANNER = 6400 // 80 cm
 private const val PAPER = Protocol.WIDTH.toFloat()
 private const val GAP = 16f
+private const val ROOM = 400f // space shown at both ends of the text, enough for the biggest sticker
 
 /** A sticker whose x counts from the start or the end of the text, so it stays put when the text changes. */
 data class Pinned(val thing: Thing, val atEnd: Boolean)
@@ -195,29 +197,21 @@ fun BannerScreen(printing: Printing, note: Note, banner: Banner, back: () -> Uni
 @Composable
 private fun BannerEditor(banner: Banner, note: Note, closer: Boolean) {
     val haptics = LocalHapticFeedback.current
-    var held by remember { mutableStateOf(false) }
+    var held by remember { mutableStateOf<ClosedFloatingPointRange<Float>?>(null) } // nothing shifts during a drag
     val span = banner.span()
-    /** What has to be in view: the paper, and [spare] times the room to put the widest sticker at either end. */
-    fun around(spare: Float): ClosedFloatingPointRange<Float> {
-        val room = (banner.placed().maxOfOrNull { 2 * note.reach(it).x + 2 * GAP } ?: 50f) * spare
-        val from = minOf(span.start - 50 * (spare - 1), -room)
-        val to = maxOf(span.endInclusive + 50 * (spare - 1), banner.words.width + room)
-        val extra = maxOf(0f, 700 * spare - (to - from)) / 2 // don't zoom right in on one small sticker
-        return if (spare > 1) from - extra..to + extra else from..to
-    }
-    // Stays put while stickers are moved and resized, or the whole banner would seem to change size with them
-    var view by remember(banner.words, banner.stickers.size) { mutableStateOf(around(1.3f)) }
-    val needed = around(1f)
-    LaunchedEffect(needed, held) {
-        if (!held && (needed.start < view.start || needed.endInclusive > view.endInclusive)) view = around(1.3f)
-    }
+    val view = held ?: (minOf(span.start, -ROOM)..maxOf(span.endInclusive, banner.words.width + ROOM))
     val length = view.endInclusive - view.start
     val now by rememberUpdatedState(view)
     val accent = MaterialTheme.colorScheme.primary
-    val shape = Modifier.clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.outlineVariant)
-    val size = if (closer) Modifier.height(190.dp).width((length * 190 / PAPER).dp) else Modifier.fillMaxWidth().aspectRatio(length / PAPER)
 
-    Row(if (closer) shape.horizontalScroll(rememberScrollState()) else shape) {
+    BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.outlineVariant)) {
+        // The zoom must never follow a sticker's size or place, or resizing a sticker looks like resizing the banner.
+        // If a sticker goes outside the view, the view gets longer and scrolls.
+        val dot = remember(closer, maxWidth, banner.words, banner.stickers.size) { if (closer) 190.dp / PAPER else maxWidth / length }
+        val start = with(LocalDensity.current) { if (closer) (dot * (ROOM - 40)).roundToPx() else 0 }
+        val scroll = key(closer) { rememberScrollState(start) }
+        val size = Modifier.height(dot * PAPER).width(dot * length)
+        Row(Modifier.horizontalScroll(scroll)) {
         Canvas(size.pointerInput(banner) {
             var raw: Thing? = null
             fun dots() = (now.endInclusive - now.start) / this.size.width
@@ -229,7 +223,7 @@ private fun BannerEditor(banner: Banner, note: Note, closer: Boolean) {
                 }
                 override fun hasSelection() = banner.selectedThing() != null
                 override fun deselect() { banner.selected = null }
-                override fun begin() { held = true; raw = banner.selectedThing() }
+                override fun begin() { held = now; raw = banner.selectedThing() }
                 override fun change(pan: Offset, zoom: Float, turn: Float) {
                     val r = raw ?: return
                     val next = r.copy(
@@ -239,7 +233,7 @@ private fun BannerEditor(banner: Banner, note: Note, closer: Boolean) {
                     raw = next
                     if (banner.putSnapped(next, maxOf(8f, 7.dp.toPx() * dots()))) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }
-                override fun end() { held = false; raw = null; banner.clearGuides() }
+                override fun end() { held = null; raw = null; banner.clearGuides() }
             }
             awaitEachGesture { moveThings(movable) }
         }) {
@@ -258,6 +252,7 @@ private fun BannerEditor(banner: Banner, note: Note, closer: Boolean) {
                     }
                 }
             }
+        }
         }
     }
 }
