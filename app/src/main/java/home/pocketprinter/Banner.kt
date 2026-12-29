@@ -1,17 +1,23 @@
 package home.pocketprinter
 
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -23,7 +29,10 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.floor
@@ -118,81 +127,125 @@ class Banner(override val art: Note) : Board() {
     }
 }
 
+/** Sideways and full screen, as banners are long and low. */
 @Composable
 fun BannerScreen(printing: Printing, note: Note, banner: Banner, back: () -> Unit) {
+    val activity = LocalActivity.current
+    DisposableEffect(activity) {
+        val bars = activity?.window?.insetsController
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        bars?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars?.hide(WindowInsets.Type.systemBars())
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            bars?.show(WindowInsets.Type.systemBars())
+        }
+    }
     var picking by remember { mutableStateOf(false) }
-    var closer by remember { mutableStateOf(false) }
+    var all by remember { mutableStateOf(false) }
+    var ready by remember { mutableStateOf(false) } // the print window is open
     var writing by remember { mutableStateOf<Thing?>(null) } // id 0 is a new text
     val choosePicture = rememberPicturePicker(banner::addPicture)
-    TopRow("Banner", back)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button({ writing = Thing(0, 0f, 0f, text = "", font = 1) }) { Text("Text") }
-        Button({ picking = true }) { Text("Stickers") }
-        Button(choosePicture) { Text("Picture") }
-        OutlinedButton(banner::undo, enabled = banner.canUndo) { Text("Undo") }
-        if (banner.items.isNotEmpty()) {
-            OutlinedButton({ closer = !closer }) { Text(if (closer) "See it all" else "Closer") }
-            TextButton(banner::clear) { Text("Clear") }
+    val selected = banner.find(banner.selected)
+
+    // Only the camera hole: the keyboard and the bars that come with windows go over it, or the workspace would change size
+    Column(Modifier.fillMaxSize().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 4.dp)) {
+        // Always one row, so the workspace stays the same size
+        Row(Modifier.height(48.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            // Two separate rows: swapping the buttons inside one crashed Compose
+            if (selected != null) ButtonRow(Modifier.weight(1f)) {
+                Button({ banner.selected = null }) { Text("Done") }
+                OutlinedButton(banner::undo, enabled = banner.canUndo) { Text("Undo") }
+                ThingButtons(banner, selected) { writing = it }
+                OutlinedButton({ banner.fillPaper(selected) }) { Text("Fill paper") }
+            } else ButtonRow(Modifier.weight(1f)) {
+                TextButton(back, Modifier.semantics { contentDescription = "Back" }) { Text("←", fontSize = 26.sp) }
+                Button({ writing = Thing(0, 0f, 0f, text = "", font = 1, wide = true) }) { Text("Text") }
+                Button({ picking = true }) { Text("Stickers") }
+                Button(choosePicture) { Text("Picture") }
+                OutlinedButton(banner::undo, enabled = banner.canUndo) { Text("Undo") }
+                if (banner.items.isNotEmpty()) {
+                    OutlinedButton({ all = !all }) { Text(if (all) "Closer" else "See it all") }
+                    TextButton(banner::clear) { Text("Clear") }
+                }
+            }
+            if (selected == null && banner.items.isNotEmpty()) Button({ ready = true }) { Text("Print") }
         }
-    }
-    if (banner.items.isEmpty()) Text("Add text, stickers or pictures, and they print sideways along the paper")
-    else {
-        val span = banner.span()
-        val length = (span.endInclusive - span.start).roundToInt()
-        BannerEditor(banner, closer)
-        banner.find(banner.selected)?.let { t ->
-            ThingButtons(banner, t, { writing = it }) { OutlinedButton({ banner.fillPaper(t) }) { Text("Fill paper") } }
-        }
-        if (length > MAX_BANNER) Text("That's longer than 80 cm. Try fewer words, or make things smaller")
-        else PrintControls(printing, length) { banner.selected = null; printing.print(banner.picture()) }
+        if (banner.items.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Add text, stickers or pictures, and they print sideways along the paper") }
+        else BannerEditor(banner, all)
     }
     if (picking) StickerSheet(note, { picking = false }) { banner.addSticker(it); picking = false }
+    if (ready) AlertDialog({ ready = false }, { TextButton({ ready = false }) { Text("Close") } }, text = {
+        val length = banner.span().let { (it.endInclusive - it.start).roundToInt() }
+        Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+            if (length > MAX_BANNER) Text("That's longer than 80 cm. Try fewer words, or make things smaller")
+            else PrintControls(printing, length) { printing.print(banner.picture()) }
+        }
+    })
     writing?.let { old ->
         TextDialog(old, { writing = null }) { text, font, outline ->
-            val line = text.replace('\n', ' ')
-            if (old.id == 0L) banner.addText(line, font, outline) else banner.changeText(old, line, font, outline)
+            if (old.id == 0L) banner.addText(text, font, outline) else banner.changeText(old, text, font, outline)
             writing = null
         }
     }
 }
 
+/** Scrolls sideways if the buttons don't fit. */
 @Composable
-private fun BannerEditor(banner: Banner, closer: Boolean) {
-    val haptics = LocalHapticFeedback.current
-    var held by remember { mutableStateOf(false) }
-    val span = banner.span()
-    // The zoom must never follow the size or place of a thing, or resizing one looks like resizing the whole banner.
-    // It's only worked out again when something is added, removed or rewritten. Otherwise the view can grow, and scrolls.
-    val content = banner.things.map { it.id to it.text }.toSet()
-    var view by remember(content) { mutableStateOf(span.start - ROOM..span.endInclusive + ROOM) }
-    LaunchedEffect(span, held) {
-        if (!held && (span.start < view.start || span.endInclusive > view.endInclusive))
-            view = minOf(view.start, span.start - 60)..maxOf(view.endInclusive, span.endInclusive + 60)
-    }
-    val length = view.endInclusive - view.start
-    val now by rememberUpdatedState(view)
-    val accent = MaterialTheme.colorScheme.primary
+private fun ButtonRow(modifier: Modifier, buttons: @Composable () -> Unit) =
+    Row(modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) { buttons() }
 
-    BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.outlineVariant)) {
-        val dot = remember(closer, maxWidth, content) { if (closer) 190.dp / PAPER else maxWidth / length }
-        val start = with(LocalDensity.current) { if (closer) (dot * (span.start - view.start - 30)).roundToPx() else 0 }
-        val scroll = key(closer) { rememberScrollState(start) }
-        Row(Modifier.horizontalScroll(scroll)) {
-            Canvas(Modifier.height(dot * PAPER).width(dot * length).pointerInput(banner) {
-                fun dots() = (now.endInclusive - now.start) / size.width
-                val mover = Mover(
-                    banner, { Offset(it.x * dots() + now.start, it.y * dots()) }, ::dots, 7.dp.toPx(), { held = it },
-                    { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
-                )
-                awaitEachGesture { moveThings(mover) }
-            }) {
-                val zoom = size.width / length
-                withTransform({ scale(zoom, zoom, Offset.Zero); translate(-view.start, 0f) }) {
-                    drawRect(Color.White, Offset(span.start, 0f), Size(span.endInclusive - span.start, PAPER))
-                    banner.art.draw(drawContext.canvas.nativeCanvas, banner.items)
-                    drawSelection(banner, accent, 1.dp.toPx() / zoom, Offset(view.start, 0f), Offset(view.endInclusive, PAPER))
-                }
+/** What part of the banner is on screen: [zoom] pixels per dot, from [left] on. */
+private class Camera(val zoom: Float, left: Float) { var left by mutableFloatStateOf(left) }
+
+/** Only the person moves the view. It must never follow the size or place of a thing, or resizing one looks like resizing the whole banner. */
+@Composable
+private fun BannerEditor(banner: Banner, all: Boolean) = BoxWithConstraints(Modifier.fillMaxSize()) {
+    val haptics = LocalHapticFeedback.current
+    val accent = MaterialTheme.colorScheme.primary
+    val slider = 36.dp
+    val wide = constraints.maxWidth.toFloat()
+    val high = constraints.maxHeight - with(LocalDensity.current) { slider.toPx() }
+    val span = banner.span()
+    val content = banner.things.map { it.id to it.text }.toSet()
+    val camera = remember(all, wide, high, if (all) content else null) {
+        val length = span.endInclusive - span.start
+        val zoom = minOf(high / PAPER, if (all) wide / (length + 200) else Float.MAX_VALUE)
+        val spare = wide / zoom - length
+        Camera(zoom, span.start - if (spare > 60) spare / 2 else 30f)
+    }
+    val now by rememberUpdatedState(camera)
+    val shown = wide / camera.zoom
+    val first = span.start - ROOM
+    val last = maxOf(span.endInclusive + ROOM - shown, first + 1)
+    val limits by rememberUpdatedState(first..last)
+    LaunchedEffect(content) { // show what was just added
+        val t = banner.find(banner.selected) ?: return@LaunchedEffect
+        val r = banner.art.reach(t).x
+        if (t.x + r > now.left + shown) now.left = t.x + r + 60 - shown
+        if (t.x - r < now.left) now.left = t.x - r - 60
+    }
+
+    Column {
+        Canvas(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.outlineVariant).pointerInput(banner) {
+            fun top() = (size.height - PAPER * now.zoom) / 2
+            val mover = Mover(
+                banner, { Offset(it.x / now.zoom + now.left, (it.y - top()) / now.zoom) }, { 1 / now.zoom }, 7.dp.toPx(),
+                { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+                { now.left = (now.left - it.x / now.zoom).coerceIn(limits) },
+            )
+            awaitEachGesture { moveThings(mover) }
+        }) {
+            val zoom = camera.zoom
+            withTransform({ translate(0f, (size.height - PAPER * zoom) / 2); scale(zoom, zoom, Offset.Zero); translate(-camera.left, 0f) }) {
+                drawRect(Color.White, Offset(span.start, 0f), Size(span.endInclusive - span.start, PAPER))
+                banner.art.draw(drawContext.canvas.nativeCanvas, banner.items)
+                drawSelection(banner, accent, 1.dp.toPx() / zoom, Offset(camera.left, 0f), Offset(camera.left + shown, PAPER))
             }
         }
+        Slider(
+            camera.left.coerceIn(first, last), { camera.left = it }, Modifier.height(slider).semantics { contentDescription = "Move along the banner" },
+            valueRange = first..last,
+        )
     }
 }

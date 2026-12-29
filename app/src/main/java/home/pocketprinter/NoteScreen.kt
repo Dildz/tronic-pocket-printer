@@ -1,5 +1,14 @@
 package home.pocketprinter
 
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -70,7 +79,7 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
             Modifier.fillMaxWidth().aspectRatio(Protocol.WIDTH / note.height.toFloat()).clipToBounds().pointerInput(tool, note.height) {
                 val dots = Protocol.WIDTH / size.width.toFloat()
                 if (tool == Tool.MOVE) {
-                    val mover = Mover(note, { it * dots }, { dots }, 7.dp.toPx(), {}, { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) })
+                    val mover = Mover(note, { it * dots }, { dots }, 7.dp.toPx(), { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) })
                     awaitEachGesture { moveThings(mover) }
                 }
                 else awaitEachGesture {
@@ -101,7 +110,10 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
         }
     }
 
-    if (selected != null) ThingButtons(note, selected, { writing = it })
+    if (selected != null) {
+        Text("Drag to move, use two fingers to resize and turn. Tap again to pick what's underneath.")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { ThingButtons(note, selected) { writing = it } }
+    }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton({ note.startNew(); tool = Tool.MEDIUM }, enabled = note.items.isNotEmpty()) { Text("New note") }
         OutlinedButton({ note.remember(); note.height += 160 }, enabled = note.height < MAX_NOTE) { Text("Longer page") }
@@ -136,13 +148,13 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
 @Composable
 fun StickerSheet(note: Note, close: () -> Unit, choose: (String) -> Unit) {
     var set by rememberSaveable { mutableStateOf(if (note.recent.isEmpty()) note.stickers.keys.first() else "Recent") }
-    ModalBottomSheet(close, containerColor = MaterialTheme.colorScheme.background) {
+    ModalBottomSheet(close, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.background) {
         Column(Modifier.padding(horizontal = 16.dp)) {
             Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
                 (listOf("Recent").filter { note.recent.isNotEmpty() } + note.stickers.keys).forEach { FilterChip(set == it, { set = it }, { Text(it.substringAfter(' ')) }) }
             }
             LazyVerticalGrid(
-                GridCells.Fixed(3), Modifier.heightIn(max = 420.dp),
+                GridCells.Adaptive(100.dp), Modifier.heightIn(max = 420.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 items(note.stickers[set] ?: note.recent.toList()) { s ->
@@ -158,15 +170,25 @@ fun StickerSheet(note: Note, close: () -> Unit, choose: (String) -> Unit) {
 
 @Composable
 fun TextDialog(old: Thing, close: () -> Unit, done: (String, Int, Boolean) -> Unit) {
-    var text by rememberSaveable { mutableStateOf(old.text.orEmpty()) }
+    var field by rememberSaveable(stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue(old.text.orEmpty(), TextRange(old.text.orEmpty().length))) }
+    val text = field.text
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
     var font by rememberSaveable { mutableIntStateOf(old.font) }
     var outline by rememberSaveable { mutableStateOf(old.outline) }
     AlertDialog(
         close, { Button({ done(text.trim(), font, outline) }, enabled = text.isNotBlank()) { Text("OK") } },
-        dismissButton = { TextButton(close) { Text("Cancel") } }, title = { Text("Text") },
+        dismissButton = { TextButton(close) { Text("Cancel") } }, title = if (old.wide) null else ({ Text("Text") }), // sideways there is little room above the keyboard
         text = {
-            Column {
-                OutlinedTextField(text, { if (it.length <= 500) text = it }, Modifier.fillMaxWidth(), minLines = 3, maxLines = 6)
+            val keyboard = LocalSoftwareKeyboardController.current // the one of this window, so not outside AlertDialog
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    field, { if (it.text.length <= 500) field = it }, Modifier.fillMaxWidth().focusRequester(focus),
+                    singleLine = old.wide,
+                    keyboardOptions = KeyboardOptions(imeAction = if (old.wide) ImeAction.Done else ImeAction.Default),
+                    keyboardActions = KeyboardActions { keyboard?.hide() }, // shows the fonts and OK, which it covers when sideways
+                    minLines = if (old.wide) 1 else 3, maxLines = if (old.wide) 1 else 6,
+                )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FONTS.forEachIndexed { i, (label, _) -> FilterChip(font == i, { font = i }, { Text(label) }) }
                     FilterChip(outline, { outline = !outline }, { Text("Colour in") })

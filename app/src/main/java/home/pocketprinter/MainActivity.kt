@@ -64,13 +64,13 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(shared) { if (shared != null) screen = "photo" }
                     LaunchedEffect(screen) { if (!printing.busy) printing.message = "" }
                     BackHandler(screen != "home") { screen = if (screen == "issues") "settings" else "home" }
-                    Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(16.dp)) {
+                    if (screen == "banner") BannerScreen(printing, note, banner) { screen = "home" }
+                    else Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(16.dp)) {
                         when (screen) {
                             "photo" -> PhotoScreen(printing, shared, { shared = null }) { screen = "home" }
                             "note", "stickers" -> NoteScreen(printing, note, screen == "stickers", { screen = "home" }) { screen = "notes" }
                             "notes" -> MyNotesScreen(note, { screen = "home" }) { screen = "note" }
                             "templates" -> TemplateScreen(note, { screen = "home" }) { screen = "note" }
-                            "banner" -> BannerScreen(printing, note, banner) { screen = "home" }
                             "settings" -> SettingsScreen(printing, look, version, { screen = "home" }) { screen = "issues" }
                             "issues" -> IssuesScreen(issues, version, printing::lastError) { screen = "settings" }
                             else -> HomeScreen(printing) { screen = it }

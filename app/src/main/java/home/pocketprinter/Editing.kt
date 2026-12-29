@@ -115,7 +115,7 @@ fun snap(value: Float, targets: List<Float>, within: Float): Float? =
 /** Turns finger positions into changes on a [board]. [toPage] turns pixels into print dots. */
 class Mover(
     private val board: Board, private val toPage: (Offset) -> Offset, private val dots: () -> Float, private val within: Float,
-    private val held: (Boolean) -> Unit, private val buzz: () -> Unit,
+    private val buzz: () -> Unit, val scroll: (Offset) -> Unit = {},
 ) {
     private var before: Long? = null // selected when the first finger came down
     private var under = emptyList<Thing>() // the first finger, topmost first
@@ -143,7 +143,7 @@ class Mover(
         else if (before != null) under.indexOfFirst { it.id == before }.let { if (it >= 0) board.selected = under[(it + 1) % under.size].id }
     }
 
-    fun begin() { raw = board.find(board.selected); board.remember(); board.art.rough = true; held(true) }
+    fun begin() { raw = board.find(board.selected); board.remember(); board.art.rough = true }
 
     fun change(pan: Offset, zoom: Float, turn: Float) {
         val r = raw ?: return
@@ -152,7 +152,7 @@ class Mover(
         if (board.putSnapped(next, within * dots())) buzz()
     }
 
-    fun end() { raw = null; board.guideX = null; board.guideY = null; board.art.rough = false; held(false) }
+    fun end() { raw = null; board.guideX = null; board.guideY = null; board.art.rough = false }
 }
 
 /** One finger moves the thing under it. A second finger, anywhere, resizes and turns it. */
@@ -174,7 +174,8 @@ suspend fun AwaitPointerEventScope.moveThings(on: Mover) {
                 if (!changed) holding = on.pinch((fingers[0].position + fingers[1].position) / 2f)
             }
             if ((event.changes[0].position - down.position).getDistance() > viewConfiguration.touchSlop) tapped = false
-            if (!holding || tapped) continue // not on anything: let the page scroll
+            if (tapped) continue
+            if (!holding) { on.scroll(event.calculatePan()); continue } // not on anything
             if (!changed) { on.begin(); changed = true }
             on.change(event.calculatePan(), event.calculateZoom(), event.calculateRotation())
             event.changes.forEach { it.consume() }
@@ -203,19 +204,15 @@ val PICTURE_STYLES = listOf(Dither.CONTRAST to "Bold", Dither.SMOOTH to "Soft", 
 
 /** Buttons for the selected thing, for when two fingers don't fit. */
 @Composable
-fun ThingButtons(board: Board, thing: Thing, changeText: (Thing) -> Unit, extra: @Composable () -> Unit = {}) {
-    Text("Drag to move, use two fingers to resize and turn. Tap again to pick what's underneath.")
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton({ board.change(thing.copy(scale = (thing.scale / 1.15f).coerceIn(thing.limits))) }) { Text("Smaller") }
-        OutlinedButton({ board.change(thing.copy(scale = (thing.scale * 1.15f).coerceIn(thing.limits))) }) { Text("Bigger") }
-        OutlinedButton({ board.change(thing.copy(angle = (thing.angle + 15) % 360)) }) { Text("Turn") }
-        if (thing.text != null) OutlinedButton({ changeText(thing) }) { Text("Change text") }
-        extra()
-        if (board.items.lastOrNull() != thing) OutlinedButton({ board.toFront(thing) }) { Text("To front") }
-        OutlinedButton({ board.delete(thing.id) }) { Text("Delete") }
-    }
-    if (thing.picture != null) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        PICTURE_STYLES.forEach { (style, label) -> FilterChip(thing.style == style, { board.change(thing.copy(style = style)) }, { Text(label) }) }
+fun ThingButtons(board: Board, thing: Thing, changeText: (Thing) -> Unit) {
+    OutlinedButton({ board.change(thing.copy(scale = (thing.scale / 1.15f).coerceIn(thing.limits))) }) { Text("Smaller") }
+    OutlinedButton({ board.change(thing.copy(scale = (thing.scale * 1.15f).coerceIn(thing.limits))) }) { Text("Bigger") }
+    OutlinedButton({ board.change(thing.copy(angle = (thing.angle + 15) % 360)) }) { Text("Turn") }
+    if (thing.text != null) OutlinedButton({ changeText(thing) }) { Text("Change text") }
+    if (board.items.lastOrNull() != thing) OutlinedButton({ board.toFront(thing) }) { Text("To front") }
+    OutlinedButton({ board.delete(thing.id) }) { Text("Delete") }
+    if (thing.picture != null) PICTURE_STYLES.forEach { (style, label) ->
+        FilterChip(thing.style == style, { board.change(thing.copy(style = style)) }, { Text(label) })
     }
 }
 
