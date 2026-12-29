@@ -14,6 +14,8 @@ android {
         versionCode = 10
         versionName = "4.0"
     }
+    // ponytail: same key as the debug build, so either one can update the other
+    buildTypes { release { signingConfig = signingConfigs.getByName("debug") } }
     buildFeatures { compose = true }
     testOptions { unitTests.isReturnDefaultValues = true }
 }
