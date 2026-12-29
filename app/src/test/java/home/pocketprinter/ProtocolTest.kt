@@ -101,4 +101,8 @@ class ProtocolTest {
         assertTrue(packets.all { it.size == 100 && it.last() == 0.toByte() })
         assertEquals(384, Protocol.maxDots(ByteArray(48) { -1 }))
     }
+
+    @Test fun bannerLengthGoesInWholeCentimetres() {
+        assertEquals(listOf(880, 720, 480, 400, 160, 6400), listOf(stepLength(800, true), stepLength(800, false), stepLength(424, true), stepLength(424, false), stepLength(160, false), stepLength(6400, true)))
+    }
 }

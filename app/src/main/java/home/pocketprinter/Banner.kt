@@ -38,16 +38,47 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.DecimalFormat
+import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
 private const val MAX_BANNER = 6400 // 80 cm
 private const val PAPER = Protocol.WIDTH.toFloat()
+private const val CM = 80 // dots
+private const val NEW_LENGTH = 10 * CM
 private const val ROOM = 400f // space shown at both ends, enough for the biggest sticker
+
+/** The next whole centimetre up or down from [dots]. */
+fun stepLength(dots: Int, up: Boolean): Int = ((if (up) dots / CM + 1 else (dots + CM - 1) / CM - 1) * CM).coerceIn(2 * CM, MAX_BANNER)
 
 /** Runs sideways along the paper: x is as long as it needs to be, y goes from 0 to [PAPER]. Kept by the activity. */
 class Banner(override val art: Note) : Board() {
+    // [height] is the length of the page, which starts at 0. A height of 0 means the page fits its contents.
+    init { height = NEW_LENGTH }
+    val fits get() = height == 0
+    /** Goes up when the page is laid out afresh, so the view can go back to its start. */
+    var laidOut by mutableIntStateOf(0); private set
+
     /** Where the paper starts and ends. */
+    fun page() = if (fits) span() else 0f..height.toFloat()
+    /** Part of something is off the page, so it won't be printed. */
+    fun sticksOut() = !fits && things.isNotEmpty() && span().let { it.start + 12 < -1 || it.endInclusive - 12 > height + 1 }
+
+    fun changeLength(up: Boolean) { remember(); height = stepLength(height, up) }
+    fun trim() { remember(); toStart(); height = ceil(span().endInclusive).toInt() }
+    fun fitContents(on: Boolean) { remember(); if (on) { height = 0; laidOut++ } else setLength() }
+
+    private fun toStart() {
+        val by = span().start
+        things.forEach { replace(it.copy(x = it.x - by)) }
+        laidOut++
+    }
+
+    /** A set length: the usual one, or more if the contents need it. */
+    private fun setLength() { toStart(); height = maxOf(NEW_LENGTH, ceil(span().endInclusive / CM).toInt() * CM) }
+
+    /** From the first thing to the last, with a little space around them. */
     fun span(): ClosedFloatingPointRange<Float> {
         val all = things
         if (all.isEmpty()) return 0f..0f
@@ -64,13 +95,14 @@ class Banner(override val art: Note) : Board() {
     }
 
     override fun pageLines(r: Offset) =
-        emptyList<Target>() to listOf(Target(PAPER / 2, PAPER / 2), Target(r.y + 2, 2f), Target(PAPER - r.y - 2, PAPER - 2))
+        (if (fits) emptyList() else listOf(Target(height / 2f, height / 2f), Target(r.x + 2, 0f), Target(height - r.x - 2, height.toFloat()))) to
+            listOf(Target(PAPER / 2, PAPER / 2), Target(r.y + 2, 2f), Target(PAPER - r.y - 2, PAPER - 2))
 
     /** Adds [t] after everything else, [tall] dots high. */
     private fun add(t: Thing, tall: Float) {
         remember()
         val sized = settle(t.copy(y = PAPER / 2, scale = (t.scale * tall / art.size(t).y.coerceAtLeast(1f)).coerceIn(t.limits)))
-        val x = if (things.isEmpty()) 0f else span().endInclusive - 12 + GAP + art.reach(sized).x
+        val x = if (things.isEmpty()) 12 + art.reach(sized).x else span().endInclusive - 12 + GAP + art.reach(sized).x
         items.add(sized.copy(x = x))
         selected = t.id
     }
@@ -96,13 +128,14 @@ class Banner(override val art: Note) : Board() {
     fun fillPaper(t: Thing) = change(t.copy(y = PAPER / 2, scale = t.scale * 344 / (2 * art.reach(t).y)))
     fun clear() { remember(); items.clear(); selected = null }
 
-    fun toJson(): String = JSONObject().put("items", JSONArray().also { all -> things.forEach { all.put(it.toJson()) } }).toString()
+    fun toJson(): String = JSONObject().put("length", height).put("items", JSONArray().also { all -> things.forEach { all.put(it.toJson()) } }).toString()
 
     fun load(json: String) {
         val o = JSONObject(json)
         items.clear()
         if (o.has("items")) o.getJSONArray("items").let { all -> for (i in 0 until all.length()) items.add(thingFrom(all.getJSONObject(i))) }
         else loadVersion2(o)
+        if (o.has("length")) height = o.getInt("length").coerceIn(0, MAX_BANNER) else setLength() // up to version 3.2 it always fitted
     }
 
     /** Up to version 2.2 there was one fixed text, with stickers placed from its start or end. */
@@ -122,7 +155,7 @@ class Banner(override val art: Note) : Board() {
 
     /** Turned sideways, ready to print. */
     fun picture(): Bitmap {
-        val span = span()
+        val span = page()
         val start = floor(span.start) // whole dots, so pictures stay sharp
         val page = blank((span.endInclusive - start).roundToInt(), Protocol.WIDTH)
         art.draw(Canvas(page).apply { translate(-start, 0f) }, items.toList())
@@ -174,10 +207,20 @@ fun BannerScreen(printing: Printing, note: Note, banner: Banner, back: () -> Uni
         ThingButtons(banner, t) { writing = it }
         OutlinedButton({ banner.fillPaper(t) }) { Text("Fill paper") }
     }
+    val lengthButtons = @Composable {
+        if (!banner.fits) {
+            OutlinedButton({ banner.changeLength(false) }, Modifier.semantics { contentDescription = "Shorter page" }) { Text("−") }
+            Text(DecimalFormat("0.#").format(banner.height / CM.toFloat()) + " cm")
+            OutlinedButton({ banner.changeLength(true) }, Modifier.semantics { contentDescription = "Longer page" }) { Text("+") }
+            OutlinedButton(banner::trim) { Text("Trim") }
+        }
+        FilterChip(banner.fits, { banner.fitContents(!banner.fits) }, { Text("Fit to contents") })
+    }
     val printControls = @Composable {
-        val length = banner.span().let { (it.endInclusive - it.start).roundToInt() }
+        val length = banner.page().let { (it.endInclusive - it.start).roundToInt() }
         if (length > MAX_BANNER) Text("That's longer than 80 cm. Try fewer words, or make things smaller")
-        else PrintControls(printing, length) { printing.print(banner.picture()) }
+        if (banner.sticksOut()) Text("Something sticks out past the end, and that part won't be printed. Trim makes the page fit")
+        if (length <= MAX_BANNER) PrintControls(printing, length) { printing.print(banner.picture()) }
     }
     val hint = "Add text, stickers or pictures, and they print sideways along the paper"
 
@@ -192,6 +235,7 @@ fun BannerScreen(printing: Printing, note: Note, banner: Banner, back: () -> Uni
             } else ButtonRow(Modifier.weight(1f)) {
                 TextButton(back, Modifier.semantics { contentDescription = "Back" }) { Text("←", fontSize = 26.sp) }
                 addButtons()
+                if (banner.items.isNotEmpty()) lengthButtons()
             }
             if (selected == null && banner.items.isNotEmpty()) Button({ ready = true }) { Text("Print") }
             fullButton()
@@ -205,12 +249,16 @@ fun BannerScreen(printing: Printing, note: Note, banner: Banner, back: () -> Uni
         else {
             BannerEditor(banner, all, Modifier.fillMaxWidth().height(310.dp))
             if (selected != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { thingButtons(selected) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { lengthButtons() }
             printControls()
         }
     }
     if (picking) StickerSheet(note, { picking = false }) { banner.addSticker(it); picking = false }
     if (ready) AlertDialog({ ready = false }, { TextButton({ ready = false }) { Text("Close") } }, text = {
-        Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) { printControls() }
+        Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) { lengthButtons() }
+            printControls()
+        }
     })
     writing?.let { old ->
         TextDialog(old, { writing = null }) { text, font, outline ->
@@ -236,9 +284,10 @@ private fun BannerEditor(banner: Banner, all: Boolean, modifier: Modifier) = Box
     val slider = 36.dp
     val wide = constraints.maxWidth.toFloat()
     val high = constraints.maxHeight - with(LocalDensity.current) { slider.toPx() }
-    val span = banner.span()
+    val page = banner.page()
+    val span = banner.span().let { minOf(it.start, page.start)..maxOf(it.endInclusive, page.endInclusive) } // things can stick out
     val content = banner.things.map { it.id to it.text }.toSet()
-    val camera = remember(all, wide, high, if (all) content else null) {
+    val camera = remember(all, wide, high, banner.laidOut, if (all) content to banner.height else null) {
         val length = span.endInclusive - span.start
         val zoom = minOf(high / PAPER, if (all) wide / (length + 200) else Float.MAX_VALUE)
         val spare = wide / zoom - length
@@ -268,7 +317,7 @@ private fun BannerEditor(banner: Banner, all: Boolean, modifier: Modifier) = Box
         }) {
             val zoom = camera.zoom
             withTransform({ translate(0f, (size.height - PAPER * zoom) / 2); scale(zoom, zoom, Offset.Zero); translate(-camera.left, 0f) }) {
-                drawRect(Color.White, Offset(span.start, 0f), Size(span.endInclusive - span.start, PAPER))
+                drawRect(Color.White, Offset(page.start, 0f), Size(page.endInclusive - page.start, PAPER))
                 banner.art.draw(drawContext.canvas.nativeCanvas, banner.items)
                 drawSelection(banner, accent, 1.dp.toPx() / zoom, Offset(camera.left, 0f), Offset(camera.left + shown, PAPER))
             }
@@ -278,4 +327,10 @@ private fun BannerEditor(banner: Banner, all: Boolean, modifier: Modifier) = Box
             valueRange = first..last,
         )
     }
+    // On top, so the workspace keeps its size
+    if (banner.sticksOut()) Text(
+        "Sticks out past the end", Modifier.align(Alignment.TopCenter).padding(6.dp)
+            .background(MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)).padding(horizontal = 10.dp, vertical = 2.dp),
+        color = MaterialTheme.colorScheme.onPrimary,
+    )
 }
