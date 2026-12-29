@@ -195,11 +195,22 @@ fun BannerScreen(printing: Printing, note: Note, banner: Banner, back: () -> Uni
 @Composable
 private fun BannerEditor(banner: Banner, note: Note, closer: Boolean) {
     val haptics = LocalHapticFeedback.current
-    var held by remember { mutableStateOf<ClosedFloatingPointRange<Float>?>(null) } // the view stays still during a drag
+    var held by remember { mutableStateOf(false) }
     val span = banner.span()
-    // Room to drag the widest sticker past either end of the text
-    val room = banner.placed().maxOfOrNull { 2 * note.reach(it).x + 2 * GAP } ?: 50f
-    val view = held ?: (minOf(span.start - 50, -room)..maxOf(span.endInclusive + 50, banner.words.width + room))
+    /** What has to be in view: the paper, and [spare] times the room to put the widest sticker at either end. */
+    fun around(spare: Float): ClosedFloatingPointRange<Float> {
+        val room = (banner.placed().maxOfOrNull { 2 * note.reach(it).x + 2 * GAP } ?: 50f) * spare
+        val from = minOf(span.start - 50 * (spare - 1), -room)
+        val to = maxOf(span.endInclusive + 50 * (spare - 1), banner.words.width + room)
+        val extra = maxOf(0f, 700 * spare - (to - from)) / 2 // don't zoom right in on one small sticker
+        return if (spare > 1) from - extra..to + extra else from..to
+    }
+    // Stays put while stickers are moved and resized, or the whole banner would seem to change size with them
+    var view by remember(banner.words, banner.stickers.size) { mutableStateOf(around(1.3f)) }
+    val needed = around(1f)
+    LaunchedEffect(needed, held) {
+        if (!held && (needed.start < view.start || needed.endInclusive > view.endInclusive)) view = around(1.3f)
+    }
     val length = view.endInclusive - view.start
     val now by rememberUpdatedState(view)
     val accent = MaterialTheme.colorScheme.primary
@@ -218,7 +229,7 @@ private fun BannerEditor(banner: Banner, note: Note, closer: Boolean) {
                 }
                 override fun hasSelection() = banner.selectedThing() != null
                 override fun deselect() { banner.selected = null }
-                override fun begin() { held = now; raw = banner.selectedThing() }
+                override fun begin() { held = true; raw = banner.selectedThing() }
                 override fun change(pan: Offset, zoom: Float, turn: Float) {
                     val r = raw ?: return
                     val next = r.copy(
@@ -228,7 +239,7 @@ private fun BannerEditor(banner: Banner, note: Note, closer: Boolean) {
                     raw = next
                     if (banner.putSnapped(next, maxOf(8f, 7.dp.toPx() * dots()))) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 }
-                override fun end() { held = null; raw = null; banner.clearGuides() }
+                override fun end() { held = false; raw = null; banner.clearGuides() }
             }
             awaitEachGesture { moveThings(movable) }
         }) {
