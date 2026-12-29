@@ -4,6 +4,7 @@ import android.content.Intent
 import android.graphics.Color.TRANSPARENT
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -23,12 +24,24 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private val printing = Printing(this)
     private val note by lazy { Note(applicationContext) } // here, so going Home and back keeps it
-    private val banner by lazy { Banner(note) }
+    private val bannerFile by lazy { filesDir.resolve("banner.json") }
+    private val banner by lazy {
+        Banner(note).apply {
+            try { if (bannerFile.exists()) load(bannerFile.readText()) } catch (e: Exception) { Log.e("PocketPrinter", "can't read banner", e) }
+        }
+    }
     private var shared by mutableStateOf<Uri?>(null) // a picture sent from another app
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,6 +50,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge(bars, bars)
         window.addFlags(FLAG_KEEP_SCREEN_ON) // a sleeping phone could cut a print short
         if (savedInstanceState == null) takeShared(intent)
+        // Saves by itself, half a second after the last change
+        lifecycleScope.launch { snapshotFlow { note.page() }.drop(1).collectLatest { delay(500); withContext(Dispatchers.IO) { note.store.write(it) } } }
+        lifecycleScope.launch { snapshotFlow { banner.toJson() }.drop(1).collectLatest { delay(500); withContext(Dispatchers.IO) { bannerFile.writeSafely(it) } } }
         setContent {
             MaterialTheme(
                 lightColorScheme(
@@ -52,7 +68,8 @@ class MainActivity : ComponentActivity() {
                     Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(16.dp)) {
                         when (screen) {
                             "photo" -> PhotoScreen(printing, shared, { shared = null }) { screen = "home" }
-                            "note", "stickers" -> NoteScreen(printing, note, screen == "stickers") { screen = "home" }
+                            "note", "stickers" -> NoteScreen(printing, note, screen == "stickers", { screen = "home" }) { screen = "notes" }
+                            "notes" -> MyNotesScreen(note, { screen = "home" }) { screen = "note" }
                             "templates" -> TemplateScreen(note, { screen = "home" }) { screen = "note" }
                             "banner" -> BannerScreen(printing, note, banner) { screen = "home" }
                             else -> HomeScreen(printing) { screen = it }
@@ -61,6 +78,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStop() {
+        note.store.write(note.page())
+        bannerFile.writeSafely(banner.toJson())
+        super.onStop()
     }
 
     override fun onNewIntent(intent: Intent) {

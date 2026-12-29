@@ -7,6 +7,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.compose.runtime.*
 import androidx.compose.ui.geometry.Offset
+import androidx.core.content.edit
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
@@ -17,7 +18,7 @@ sealed interface Item
 class Stroke(val points: List<Offset>, val width: Float, val eraser: Boolean) : Item
 
 /** A page from [TEMPLATES], always the first item. */
-class Frame(val template: Int) : Item
+data class Frame(val template: String) : Item
 
 /** Text or a sticker (exactly one is set), centred on x, y. */
 data class Thing(
@@ -33,12 +34,43 @@ val FONTS = listOf("Plain" to "sans-serif", "Bold" to "sans-serif-black", "Handw
 private const val TEXT_SIZE = 44f
 private const val STICKER_SIZE = 170f
 
+private var lastId = 0L
+fun newId() = ++lastId
+
 class Note(private val context: Context) {
+    private val prefs = context.getSharedPreferences("settings", 0)
+    val store = NoteStore(context.filesDir.resolve("notes"))
+    /** The saved file this note goes to, see [MyNotesScreen]. */
+    var file = prefs.getLong("note", 0L); private set
     val items = mutableStateListOf<Item>()
     var height by mutableIntStateOf(480)
     var selected by mutableStateOf<Long?>(null)
     private val history = mutableStateListOf<Pair<List<Item>, Int>>() // items and page height
+    init { if (file != 0L) store.read(file)?.let(::show) else file = System.currentTimeMillis() }
+
     val canUndo get() = history.isNotEmpty()
+
+    private fun show(page: Page) {
+        history.clear()
+        items.clear()
+        items.addAll(page.items)
+        height = page.height
+        selected = null
+    }
+
+    private fun switchTo(id: Long) { file = id; prefs.edit { putLong("note", id) } }
+
+    fun page() = Page(file, items.toList(), height)
+
+    fun open(id: Long) { store.write(page()); store.read(id)?.let { switchTo(id); show(it) } }
+
+    /** Leaves this note in My notes and starts an empty one. */
+    fun startNew() { store.write(page()); switchTo(System.currentTimeMillis()); show(Page(file, emptyList(), 480)) }
+
+    fun deleteSaved(id: Long) {
+        if (id == file) { switchTo(System.currentTimeMillis()); show(Page(file, emptyList(), 480)) }
+        store.delete(id)
+    }
 
     /** Call before every change. */
     fun remember() {
@@ -57,11 +89,12 @@ class Note(private val context: Context) {
     fun clear() { remember(); items.clear(); height = 480; selected = null }
 
     /** Puts a template on the page, behind what's there if [keep]. */
-    fun use(template: Int, keep: Boolean) {
+    fun use(template: String, keep: Boolean) {
+        if (!keep && items.isNotEmpty()) startNew()
         remember()
-        if (keep) items.removeAll { it is Frame } else items.clear()
+        items.removeAll { it is Frame }
         items.add(0, Frame(template))
-        height = maxOf(TEMPLATES[template].height, if (keep) height else 0)
+        height = maxOf(TEMPLATES_BY_ID.getValue(template).height, if (keep) height else 0)
         selected = null
     }
 
@@ -74,7 +107,7 @@ class Note(private val context: Context) {
 
     fun add(text: String? = null, font: Int = 0, sticker: String? = null) {
         remember()
-        val id = System.nanoTime()
+        val id = newId()
         val thing = Thing(id, Protocol.WIDTH / 2f, height / 2f, text = text, font = font, sticker = sticker)
         // Under everything else if there's room, otherwise in the middle
         val half = size(thing).y / 2
@@ -85,7 +118,7 @@ class Note(private val context: Context) {
                 is Stroke -> if (item.eraser) 0f else item.points.maxOf { it.y } + item.width / 2
             }
         } ?: 0f
-        val frame = (items.firstOrNull() as? Frame)?.let { TEMPLATES[it.template].middle }
+        val frame = (items.firstOrNull() as? Frame)?.let { TEMPLATES_BY_ID[it.template]?.middle }
         items.add(if (bottom == 0f && frame != null) thing.copy(x = frame.x, y = frame.y) else if (bottom + 10 + 2 * half <= height) thing.copy(y = bottom + 10 + half) else thing)
         selected = id
     }
@@ -116,7 +149,7 @@ class Note(private val context: Context) {
 
     fun draw(c: Canvas, items: List<Item> = this.items) = items.forEach { item ->
         when (item) {
-            is Frame -> TEMPLATES[item.template].draw(c)
+            is Frame -> TEMPLATES_BY_ID[item.template]?.draw?.invoke(c)
             is Stroke -> drawStroke(c, item.points, item.width, item.eraser)
             is Thing -> {
                 c.save()
@@ -173,12 +206,22 @@ class Note(private val context: Context) {
 
     private val bitmaps = java.util.concurrent.ConcurrentHashMap<String, Bitmap>()
     fun bitmap(sticker: String): Bitmap = bitmaps.getOrPut(sticker) {
-        context.assets.open("stickers/$sticker").use { BitmapFactory.decodeStream(it) }
+        // A saved note could name a sticker that's gone from a later version
+        try { context.assets.open("stickers/$sticker").use { BitmapFactory.decodeStream(it) } }
+        catch (e: java.io.IOException) { Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888) }
+    }
+
+    val recent = mutableStateListOf<String>().apply { addAll(prefs.getString("recent", "")!!.split('\n').filter { it.isNotEmpty() }) }
+    fun used(sticker: String) {
+        recent.remove(sticker)
+        recent.add(0, sticker)
+        while (recent.size > 12) recent.removeAt(recent.lastIndex)
+        prefs.edit { putString("recent", recent.joinToString("\n")) }
     }
 
     /** "1 Party" to its stickers, and so on. The number only sets the order. */
     val stickers: Map<String, List<String>> by lazy {
-        context.assets.list("stickers")!!.sorted().associateWith { set -> context.assets.list("stickers/$set")!!.map { "$set/$it" } }
+        context.assets.list("stickers")!!.sortedBy { it.substringBefore(' ').toInt() }.associateWith { set -> context.assets.list("stickers/$set")!!.map { "$set/$it" } }
     }
 }
 

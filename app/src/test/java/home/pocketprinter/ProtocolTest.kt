@@ -1,5 +1,6 @@
 package home.pocketprinter
 
+import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -58,6 +59,27 @@ class ProtocolTest {
         assertNull(snap(50f, listOf(0f, 100f), 8f))
         assertNull(snap(50f, emptyList(), 8f))
     }
+
+    @Test fun savingNotes() {
+        val dir = java.nio.file.Files.createTempDirectory("notes").toFile()
+        val store = NoteStore(dir)
+        val items = listOf(
+            Frame("cat"), Stroke(listOf(Offset(1.5f, 2f), Offset(3f, 4f)), 9f, true),
+            Thing(newId(), 10f, 20f, 1.25f, -30f, text = "Zażółć \"x\"\nline", font = 2), Thing(newId(), 5f, 6f, sticker = "1 Party/1F382.png"),
+        )
+        store.write(Page(7, items, 640))
+        val back = store.all().single()
+        assertEquals(7L, back.file)
+        assertEquals(640, back.height)
+        assertEquals(items[0], back.items[0])
+        (back.items[1] as Stroke).let { assertEquals((items[1] as Stroke).points, it.points); assertEquals(9f, it.width); assertTrue(it.eraser) }
+        for (i in 2..3) assertEquals((items[i] as Thing).copy(id = 0), (back.items[i] as Thing).copy(id = 0))
+        store.write(Page(7, emptyList(), 640)) // an emptied note goes away
+        assertTrue(store.all().isEmpty())
+        dir.deleteRecursively()
+    }
+
+    @Test fun templateIdsAreUnique() = assertEquals(TEMPLATES.size, TEMPLATES_BY_ID.size)
 
     @Test fun packets() {
         val packets = Protocol.dataPackets(ByteArray(48) { -1 }, 96)

@@ -22,7 +22,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
-import kotlin.math.abs
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.Color as Ink
 import androidx.compose.ui.graphics.drawscope.Stroke as Outline
@@ -67,6 +68,19 @@ class Banner(private val art: Note) {
     var guideX by mutableStateOf<Float?>(null); private set
     var guideY by mutableStateOf<Float?>(null); private set
 
+    fun toJson(): String = JSONObject().put("text", text).put("font", font).put("outline", outline).put("big", big)
+        .put("stickers", JSONArray().also { all -> stickers.forEach { all.put(it.thing.toJson().put("atEnd", it.atEnd)) } }).toString()
+
+    fun load(json: String) {
+        val o = JSONObject(json)
+        text = o.getString("text"); font = o.getInt("font").coerceIn(FONTS.indices); outline = o.getBoolean("outline"); big = o.getBoolean("big")
+        val all = o.getJSONArray("stickers")
+        stickers.clear()
+        for (i in 0 until all.length()) all.getJSONObject(i).let { stickers.add(Pinned(thingFrom(it), it.getBoolean("atEnd"))) }
+    }
+
+    fun clear() { text = ""; stickers.clear(); selected = null }
+
     val words by derivedStateOf { Words(text.trim(), font, outline, big) }
     val empty get() = words.text.isEmpty() && stickers.isEmpty()
 
@@ -82,7 +96,7 @@ class Banner(private val art: Note) {
     }
 
     fun add(sticker: String) {
-        val new = Thing(System.nanoTime(), 0f, PAPER / 2, sticker = sticker)
+        val new = Thing(newId(), 0f, PAPER / 2, sticker = sticker)
         val sized = new.copy(scale = ((words.bottom - words.top) * .8f / (2 * art.reach(new).y)).coerceIn(new.limits))
         val end = if (empty) 0f else span().endInclusive - 12 + GAP
         stickers.add(Pinned(sized, true))
@@ -161,7 +175,10 @@ fun BannerScreen(printing: Printing, note: Note, banner: Banner, back: () -> Uni
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button({ picking = true }) { Text("Add sticker") }
-        if (!banner.empty) OutlinedButton({ closer = !closer }) { Text(if (closer) "See it all" else "Closer") }
+        if (!banner.empty) {
+            OutlinedButton({ closer = !closer }) { Text(if (closer) "See it all" else "Closer") }
+            TextButton(banner::clear) { Text("Clear") }
+        }
     }
     if (banner.empty) Text("Type something and it will print sideways along the paper")
     else {

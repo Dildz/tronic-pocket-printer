@@ -3,6 +3,8 @@ package home.pocketprinter
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -36,7 +38,7 @@ private enum class Tool(val label: String, val width: Float) {
 private const val MAX_NOTE = 1600 // 20 cm
 
 @Composable
-fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back: () -> Unit) {
+fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back: () -> Unit, openSaved: () -> Unit) {
     var tool by rememberSaveable { mutableStateOf(if (note.items.isEmpty()) Tool.MEDIUM else Tool.MOVE) }
     var picking by rememberSaveable { mutableStateOf(startWithStickers) }
     var writing by remember { mutableStateOf<Thing?>(null) } // id 0 is a new text
@@ -45,7 +47,10 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
     val selected = note.find(note.selected)
     val accent = MaterialTheme.colorScheme.primary
 
-    TopRow("Note", back)
+    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+        TopRow("Note", back)
+        TextButton(openSaved) { Text("My notes") }
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button({ writing = Thing(0, 0f, 0f, text = "") }) { Text("Text") }
         Button({ picking = true }) { Text("Stickers") }
@@ -117,7 +122,8 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
             if (selected.text != null) OutlinedButton({ writing = selected }) { Text("Change text") }
         }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton({ note.startNew(); tool = Tool.MEDIUM }, enabled = note.items.isNotEmpty()) { Text("New note") }
         OutlinedButton({ note.remember(); note.height += 160 }, enabled = note.height < MAX_NOTE) { Text("Longer page") }
         OutlinedButton({ clearing = true }, enabled = note.items.isNotEmpty()) { Text("Start again") }
     }
@@ -149,18 +155,18 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StickerSheet(note: Note, close: () -> Unit, choose: (String) -> Unit) {
-    var set by rememberSaveable { mutableStateOf(note.stickers.keys.first()) }
+    var set by rememberSaveable { mutableStateOf(if (note.recent.isEmpty()) note.stickers.keys.first() else "Recent") }
     ModalBottomSheet(close, containerColor = MaterialTheme.colorScheme.background) {
         Column(Modifier.padding(horizontal = 16.dp)) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                note.stickers.keys.forEach { FilterChip(set == it, { set = it }, { Text(it.substringAfter(' ')) }) }
+            Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
+                (listOf("Recent").filter { note.recent.isNotEmpty() } + note.stickers.keys).forEach { FilterChip(set == it, { set = it }, { Text(it.substringAfter(' ')) }) }
             }
             LazyVerticalGrid(
                 GridCells.Fixed(3), Modifier.heightIn(max = 420.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                items(note.stickers.getValue(set)) { s ->
-                    Card(Modifier.aspectRatio(1f).clickable { choose(s) }, colors = CardDefaults.cardColors(Color.White)) {
+                items(note.stickers[set] ?: note.recent.toList()) { s ->
+                    Card(Modifier.aspectRatio(1f).clickable { note.used(s); choose(s) }, colors = CardDefaults.cardColors(Color.White)) {
                         Image(remember(s) { note.bitmap(s).asImageBitmap() }, "Sticker", Modifier.fillMaxSize().padding(14.dp))
                     }
                 }
