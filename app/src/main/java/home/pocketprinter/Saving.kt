@@ -9,7 +9,11 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlin.math.roundToInt
 
-class Page(val file: Long, val items: List<Item>, val height: Int)
+/** [height] is only for the little pictures in My notes. [cut] is the chosen start and end of the paper, if any. */
+class Page(val file: Long, val items: List<Item>, val height: Int, val cut: IntRange? = null)
+
+fun JSONObject.putCut(cut: IntRange?): JSONObject = if (cut == null) this else put("cut", JSONArray(listOf(cut.first, cut.last)))
+fun JSONObject.cut(): IntRange? = optJSONArray("cut")?.let { maxOf(-20000, it.getInt(0)).let { from -> from..it.getInt(1).coerceIn(from + CM, from + 80 * CM) } }
 
 private fun Float.short() = (this * 10).roundToInt() / 10.0
 
@@ -33,7 +37,7 @@ fun Page.toJson(): String = JSONObject().put("height", height).put("items", JSON
                 .put("points", JSONArray().also { p -> item.points.forEach { p.put(it.x.short()); p.put(it.y.short()) } })
         }
     )
-}).toString()
+}).putCut(cut).toString()
 
 fun pageFrom(file: Long, text: String): Page {
     val o = JSONObject(text)
@@ -49,7 +53,7 @@ fun pageFrom(file: Long, text: String): Page {
             else -> null // from a newer version
         }
     }
-    return Page(file, items, o.getInt("height").coerceIn(100, 2000))
+    return Page(file, items, o.getInt("height").coerceIn(100, 2000), o.cut())
 }
 
 /** Writes to a second file first, so a flat battery can't leave half a file. */

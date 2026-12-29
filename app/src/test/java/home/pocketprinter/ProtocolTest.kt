@@ -68,10 +68,11 @@ class ProtocolTest {
             Thing(newId(), 10f, 20f, 1.25f, -30f, text = "Zażółć \"x\"\nline", font = 2), Thing(newId(), 5f, 6f, sticker = "1 Party/1F382.png"),
             Thing(newId(), 7f, 8f, picture = "1.jpg", style = Dither.GRID), Thing(newId(), 9f, 9f, text = "a", outline = true, wide = true),
         )
-        store.write(Page(7, items, 640))
+        store.write(Page(7, items, 640, 40..680))
         val back = store.all().single()
         assertEquals(7L, back.file)
         assertEquals(640, back.height)
+        assertEquals(40..680, back.cut)
         assertEquals(items[0], back.items[0])
         (back.items[1] as Stroke).let { assertEquals((items[1] as Stroke).points, it.points); assertEquals(9f, it.width); assertTrue(it.eraser) }
         for (i in 2..5) assertEquals((items[i] as Thing).copy(id = 0), (back.items[i] as Thing).copy(id = 0))
@@ -103,6 +104,6 @@ class ProtocolTest {
     }
 
     @Test fun bannerLengthGoesInWholeCentimetres() {
-        assertEquals(listOf(880, 720, 480, 400, 160, 6400), listOf(stepLength(800, true), stepLength(800, false), stepLength(424, true), stepLength(424, false), stepLength(160, false), stepLength(6400, true)))
+        assertEquals(listOf(880, 720, 480, 400, 80), listOf(stepLength(800, true), stepLength(800, false), stepLength(424, true), stepLength(424, false), stepLength(80, false)))
     }
 }

@@ -38,7 +38,7 @@ fun MyNotesScreen(note: Note, back: () -> Unit, open: () -> Unit) {
                         }
                     }
                     Row {
-                        TextButton({ note.store.write(Page(System.currentTimeMillis(), page.items, page.height)); changes++ }) { Text("Copy") }
+                        TextButton({ note.store.write(Page(System.currentTimeMillis(), page.items, page.height, page.cut)); changes++ }) { Text("Copy") }
                         TextButton({ deleting = page }) { Text("Delete") }
                     }
                 }

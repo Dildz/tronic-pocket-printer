@@ -12,3 +12,4 @@ Android app (Kotlin, Compose) for the Lidl Tronic mini printer, IAN 558978_2601.
 - Paper is 384 dots wide, 80 dots per cm. Lines under 4 dots and text under 22 dots print badly. Darkness 5 is the default.
 - Saved notes refer to template ids and sticker paths, so don't rename those.
 - Templates are our own drawings and stickers are OpenMoji (CC BY-SA 4.0, credit stays in Settings). Don't copy art from the official app.
+- Notes and banners share one screen (`Editor`, `Workspace`, `Board`). Keep it calm: paper in the middle, one bar above, one below that changes with what is selected. New options go in a bar, a menu or the Print window, never around the paper. The view must not move or zoom by itself while editing.

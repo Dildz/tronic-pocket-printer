@@ -17,7 +17,10 @@ import kotlin.math.sin
 /** Everything on a note is measured in print dots, so what you see is what prints. */
 sealed interface Item
 
-class Stroke(val points: List<Offset>, val width: Float, val eraser: Boolean) : Item
+class Stroke(val points: List<Offset>, val width: Float, val eraser: Boolean) : Item {
+    /** Its top and bottom. */
+    val ends by lazy { points.minOf { it.y } - width / 2..points.maxOf { it.y } + width / 2 }
+}
 
 /** A page from [TEMPLATES], always the first item. */
 data class Frame(val template: String) : Item
@@ -48,7 +51,8 @@ class Note(private val context: Context) : Board() {
     val store = NoteStore(context.filesDir.resolve("notes"))
     /** The saved file this note goes to, see [MyNotesScreen]. */
     var file = prefs.getLong("note", 0L); private set
-    override var height by mutableIntStateOf(480)
+    override val sideways = false
+    override val longest = 20 * CM
     /** Pictures are shown grey while they move, as working out their dots takes a moment. */
     var rough by mutableStateOf(false)
     init { if (file != 0L) store.read(file)?.let(::show) else file = System.currentTimeMillis() }
@@ -57,25 +61,23 @@ class Note(private val context: Context) : Board() {
         forget()
         items.clear()
         items.addAll(page.items)
-        height = page.height
+        cut = page.cut
         selected = null
     }
 
     private fun switchTo(id: Long) { file = id; prefs.edit { putLong("note", id) } }
 
-    fun page() = Page(file, items.toList(), height)
+    fun page() = Page(file, items.toList(), contents().endInclusive.toInt().coerceIn(100, 2000), cut)
 
     fun open(id: Long) { store.write(page()); store.read(id)?.let { switchTo(id); show(it) } }
 
     /** Leaves this note in My notes and starts an empty one. */
-    fun startNew() { store.write(page()); switchTo(System.currentTimeMillis()); show(Page(file, emptyList(), 480)) }
+    fun startNew() { store.write(page()); switchTo(System.currentTimeMillis()); show(Page(file, emptyList(), 100)) }
 
     fun deleteSaved(id: Long) {
-        if (id == file) { switchTo(System.currentTimeMillis()); show(Page(file, emptyList(), 480)) }
+        if (id == file) { switchTo(System.currentTimeMillis()); show(Page(file, emptyList(), 100)) }
         store.delete(id)
     }
-
-    fun clear() { remember(); items.clear(); height = 480; selected = null }
 
     /** Puts a template on the page, behind what's there if [keep]. */
     fun use(template: String, keep: Boolean) {
@@ -83,32 +85,38 @@ class Note(private val context: Context) : Board() {
         remember()
         items.removeAll { it is Frame }
         items.add(0, Frame(template))
-        height = maxOf(TEMPLATES_BY_ID.getValue(template).height, if (keep) height else 0)
         selected = null
     }
 
-    override fun settle(t: Thing) = t.copy(x = t.x.coerceIn(0f, Protocol.WIDTH.toFloat()), y = t.y.coerceIn(0f, height.toFloat()))
+    override fun settle(t: Thing) = t.copy(x = t.x.coerceIn(0f, PAPER), y = t.y.coerceIn(0f, longest.toFloat()))
 
-    override fun pageLines(r: Offset): Pair<List<Target>, List<Target>> {
-        val w = Protocol.WIDTH.toFloat()
-        return listOf(Target(w / 2, w / 2), Target(r.x + 4, 4f), Target(w - r.x - 4, w - 4)) to listOf(Target(r.y + 4, 4f))
-    }
+    override fun pageLines(r: Offset) = listOf(Target(PAPER / 2, PAPER / 2), Target(r.x + 4, 4f), Target(PAPER - r.x - 4, PAPER - 4)) to
+        (listOf(Target(r.y + 4, 4f)) + cut?.let { listOf(Target(it.last - r.y - 4, it.last.toFloat())) }.orEmpty())
 
-    fun add(new: Thing) {
+    override fun addText(text: String, font: Int) = add(Thing(newId(), 0f, 0f, text = text, font = font))
+    override fun addSticker(sticker: String) = add(Thing(newId(), 0f, 0f, sticker = sticker))
+    override fun addPicture(picture: String) = add(Thing(newId(), 0f, 0f, picture = picture))
+    override fun rewrite(old: Thing, text: String, font: Int, outline: Boolean) = change(old.copy(text = text, font = font, outline = outline))
+
+    /** Goes under everything else. In a template, it starts in the template's own space and stays inside while there's room. */
+    private fun add(new: Thing) {
         remember()
-        val thing = new.copy(x = Protocol.WIDTH / 2f, y = height / 2f)
-        // Under everything else if there's room, otherwise in the middle
-        val half = reach(thing).y
+        val half = reach(new).y
+        val template = (items.firstOrNull() as? Frame)?.let { TEMPLATES_BY_ID[it.template] }
         val bottom = items.maxOfOrNull { item ->
             when (item) {
                 is Thing -> item.y + reach(item).y
                 is Frame -> 0f
-                is Stroke -> if (item.eraser) 0f else item.points.maxOf { it.y } + item.width / 2
+                is Stroke -> if (item.eraser) 0f else item.ends.endInclusive
             }
         } ?: 0f
-        val frame = (items.firstOrNull() as? Frame)?.let { TEMPLATES_BY_ID[it.template]?.middle }
-        items.add(if (bottom == 0f && frame != null) thing.copy(x = frame.x, y = frame.y) else if (bottom + 10 + 2 * half <= height) thing.copy(y = bottom + 10 + half) else thing)
-        selected = thing.id
+        val under = bottom + 10 + half
+        items.add(
+            if (template != null && bottom == 0f) new.copy(x = template.middle.x, y = template.middle.y)
+            else if (under + half <= (template?.height ?: longest)) new.copy(x = PAPER / 2, y = under)
+            else new.copy(x = PAPER / 2, y = (template?.height ?: longest) / 2f)
+        )
+        selected = new.id
     }
 
     fun size(t: Thing): Offset = when {
@@ -183,12 +191,14 @@ class Note(private val context: Context) : Board() {
         c.drawPath(path, paint)
     }
 
-    /** The note without empty paper above and below, or null if there's nothing on it. */
-    fun picture(items: List<Item>, height: Int): Bitmap? {
-        val page = blank(Protocol.WIDTH, height)
-        draw(Canvas(page), items)
+    /** Without empty paper above and below, unless the person chose the length. */
+    override fun picture(): Bitmap? {
+        val chosen = cut
+        val page = blank(Protocol.WIDTH, (chosen?.last ?: ceil(contents().endInclusive).toInt()).coerceAtLeast(1))
+        draw(Canvas(page), items.toList())
         val used = inkedRows(page.toRows()) ?: return null
-        return Bitmap.createBitmap(page, 0, used.first, page.width, used.last - used.first + 1)
+        val from = chosen?.first ?: used.first
+        return Bitmap.createBitmap(page, 0, from, page.width, (chosen?.last ?: (used.last + 1)) - from)
     }
 
     private fun image(t: Thing) = if (t.picture != null) photo(t.picture) else bitmap(t.sticker!!)

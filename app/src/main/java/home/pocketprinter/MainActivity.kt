@@ -64,11 +64,11 @@ class MainActivity : ComponentActivity() {
                     LaunchedEffect(shared) { if (shared != null) screen = "photo" }
                     LaunchedEffect(screen) { if (!printing.busy) printing.message = "" }
                     BackHandler(screen != "home") { screen = if (screen == "issues") "settings" else "home" }
-                    if (screen == "banner") BannerScreen(printing, note, banner) { screen = "home" }
+                    if (screen == "banner") BannerScreen(printing, banner) { screen = "home" }
+                    else if (screen == "note" || screen == "stickers") NoteScreen(printing, note, screen == "stickers", { screen = "home" }) { screen = "notes" }
                     else Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(16.dp)) {
                         when (screen) {
                             "photo" -> PhotoScreen(printing, shared, { shared = null }) { screen = "home" }
-                            "note", "stickers" -> NoteScreen(printing, note, screen == "stickers", { screen = "home" }) { screen = "notes" }
                             "notes" -> MyNotesScreen(note, { screen = "home" }) { screen = "note" }
                             "templates" -> TemplateScreen(note, { screen = "home" }) { screen = "note" }
                             "settings" -> SettingsScreen(printing, look, version, { screen = "home" }) { screen = "issues" }
@@ -156,14 +156,25 @@ fun TopRow(title: String, back: () -> Unit) = Row(verticalAlignment = Alignment.
     Text(title, fontSize = 22.sp, fontWeight = FontWeight.Bold)
 }
 
-/** Darkness, paper needed, and the Print button, the same on every screen that prints. */
+/** Paper that comes out for [dots], with what's fed at the end, in whole centimetres. */
+fun paperNeeded(dots: Int) = (dots / 80f + 1).roundToInt()
+
 @Composable
-fun PrintControls(printing: Printing, height: Int, print: () -> Unit) {
+fun Darkness(printing: Printing) {
     Text("Darkness: ${printing.darkness}")
     Slider(printing.darkness.toFloat(), { printing.darkness = it.roundToInt() }, valueRange = 0f..6f, steps = 5, enabled = !printing.busy)
-    Button(print, Modifier.fillMaxWidth().height(56.dp), enabled = !printing.busy) {
-        Text("Print (${(height / 80f + 1).roundToInt()} cm of paper)", fontSize = 18.sp)
-    }
+}
+
+@Composable
+fun PrintProgress(printing: Printing) {
     if (printing.busy) LinearProgressIndicator({ printing.progress }, Modifier.fillMaxWidth())
     if (printing.message.isNotEmpty()) Text(printing.message)
+}
+
+/** Darkness and the Print button with the paper needed, for screens that aren't an [Editor]. */
+@Composable
+fun PrintControls(printing: Printing, height: Int, print: () -> Unit) {
+    Darkness(printing)
+    Button(print, Modifier.fillMaxWidth().height(56.dp), enabled = !printing.busy) { Text("Print (${paperNeeded(height)} cm of paper)", fontSize = 18.sp) }
+    PrintProgress(printing)
 }
