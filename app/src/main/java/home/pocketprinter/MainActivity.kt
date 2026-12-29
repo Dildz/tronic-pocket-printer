@@ -53,7 +53,7 @@ class MainActivity : ComponentActivity() {
         printing.catchCrashes()
         window.addFlags(FLAG_KEEP_SCREEN_ON) // a sleeping phone could cut a print short
         if (savedInstanceState == null) takeShared(intent)
-        banner.empty // loads the saved banner and note now, since they can't be loaded inside the snapshotFlows below
+        banner.items.isEmpty() // loads the saved banner and note now, since they can't be loaded inside the snapshotFlows below
         // Saves by itself, half a second after the last change
         lifecycleScope.launch { snapshotFlow { note.page() }.drop(1).collectLatest { delay(500); withContext(Dispatchers.IO) { note.store.write(it) } } }
         lifecycleScope.launch { snapshotFlow { banner.toJson() }.drop(1).collectLatest { delay(500); withContext(Dispatchers.IO) { bannerFile.writeSafely(it) } } }

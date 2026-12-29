@@ -15,10 +15,13 @@ private fun Float.short() = (this * 10).roundToInt() / 10.0
 
 fun Thing.toJson(): JSONObject = JSONObject().put("kind", "thing").put("x", x.short()).put("y", y.short()).put("scale", scale.toDouble())
     .put("angle", angle.short()).put("font", font).putOpt("text", text).putOpt("sticker", sticker)
+    .putOpt("picture", picture).put("style", style.name).put("outline", outline).put("wide", wide)
 
 fun thingFrom(o: JSONObject) = Thing(
     newId(), o.getDouble("x").toFloat(), o.getDouble("y").toFloat(), o.getDouble("scale").toFloat(), o.getDouble("angle").toFloat(),
     if (o.has("text")) o.getString("text") else null, o.optInt("font").coerceIn(FONTS.indices), if (o.has("sticker")) o.getString("sticker") else null,
+    if (o.has("picture")) o.getString("picture") else null, Dither.entries.find { it.name == o.optString("style") } ?: Dither.CONTRAST,
+    o.optBoolean("outline"), o.optBoolean("wide"),
 )
 
 fun Page.toJson(): String = JSONObject().put("height", height).put("items", JSONArray().also { all ->
@@ -39,7 +42,7 @@ fun pageFrom(file: Long, text: String): Page {
         val item = all.getJSONObject(i)
         when (item.getString("kind")) {
             "template" -> Frame(item.getString("id"))
-            "thing" -> thingFrom(item).takeIf { (it.text == null) != (it.sticker == null) }
+            "thing" -> thingFrom(item).takeIf { listOfNotNull(it.text, it.sticker, it.picture).size == 1 }
             "line" -> item.getJSONArray("points").let { p ->
                 Stroke((0 until p.length() / 2).map { Offset(p.getDouble(it * 2).toFloat(), p.getDouble(it * 2 + 1).toFloat()) }, item.getDouble("width").toFloat(), item.getBoolean("eraser"))
             }.takeIf { it.points.isNotEmpty() }

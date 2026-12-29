@@ -32,8 +32,6 @@ import kotlin.math.roundToInt
 /** Print heights for [Protocol.WIDTH] dots of width. WHOLE follows the picture. */
 private enum class Shape(val label: String, val height: Int?) { WHOLE("Whole", null), SQUARE("Square", 384), TALL("Tall", 512), WIDE("Wide", 256) }
 
-private val styles = listOf(Dither.CONTRAST to "Bold", Dither.SMOOTH to "Soft", Dither.GRID to "Dotty")
-
 private const val MAX_HEIGHT = 1600 // 20 cm, so a long screenshot can't use up the roll
 
 @Composable
@@ -105,7 +103,7 @@ fun PhotoScreen(printing: Printing, shared: Uri?, sharedDone: () -> Unit, back: 
         Shape.entries.forEach { FilterChip(shape == it, { shape = it; zoom = 1f; offset = Offset.Zero }, { Text(it.label) }) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        styles.forEach { (mode, label) -> FilterChip(style == mode, { style = mode }, { Text(label) }) }
+        PICTURE_STYLES.forEach { (mode, label) -> FilterChip(style == mode, { style = mode }, { Text(label) }) }
         AssistChip({
             photo = Bitmap.createBitmap(source, 0, 0, source.width, source.height, Matrix().apply { postRotate(90f) }, true)
             zoom = 1f; offset = Offset.Zero
@@ -116,7 +114,7 @@ fun PhotoScreen(printing: Printing, shared: Uri?, sharedDone: () -> Unit, back: 
     PrintControls(printing, height) { preview?.let(printing::print) }
 }
 
-private fun decode(context: Context, uri: Uri): Bitmap =
+internal fun decode(context: Context, uri: Uri): Bitmap =
     ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
         decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
         val shrink = max(info.size.width, info.size.height) / 1600f

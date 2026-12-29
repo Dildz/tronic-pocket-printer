@@ -9,7 +9,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.geometry.Offset
 import androidx.core.content.edit
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /** Everything on a note is measured in print dots, so what you see is what prints. */
@@ -20,38 +22,39 @@ class Stroke(val points: List<Offset>, val width: Float, val eraser: Boolean) : 
 /** A page from [TEMPLATES], always the first item. */
 data class Frame(val template: String) : Item
 
-/** Text or a sticker (exactly one is set), centred on x, y. */
+/** Text, a sticker or a picture (exactly one is set), centred on x, y. [wide] text stays on one line, for banners. */
 data class Thing(
     val id: Long, val x: Float, val y: Float, val scale: Float = 1f, val angle: Float = 0f,
     val text: String? = null, val font: Int = 0, val sticker: String? = null,
+    val picture: String? = null, val style: Dither = Dither.CONTRAST, val outline: Boolean = false, val wide: Boolean = false,
 ) : Item {
     /** Smallest and biggest scale. Text stays at 22 dots or more, the smallest that printed clearly. */
-    val limits get() = if (text != null) .5f..5f else .35f..2.2f
+    val limits get() = when { wide -> .22f..6f; text != null -> .5f..5f; picture != null -> .3f..4f; else -> .35f..2.2f }
 }
 
 val FONTS = listOf("Plain" to "sans-serif", "Bold" to "sans-serif-black", "Handwriting" to "casual", "Fancy" to "cursive")
 
+private val GREY = Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) }) }
 private const val TEXT_SIZE = 44f
 private const val STICKER_SIZE = 170f
+private const val PICTURE_SIZE = 240f
 
 private var lastId = 0L
 fun newId() = ++lastId
 
-class Note(private val context: Context) {
+class Note(private val context: Context) : Board() {
+    override val art get() = this
     private val prefs = context.getSharedPreferences("settings", 0)
     val store = NoteStore(context.filesDir.resolve("notes"))
     /** The saved file this note goes to, see [MyNotesScreen]. */
     var file = prefs.getLong("note", 0L); private set
-    val items = mutableStateListOf<Item>()
-    var height by mutableIntStateOf(480)
-    var selected by mutableStateOf<Long?>(null)
-    private val history = mutableStateListOf<Pair<List<Item>, Int>>() // items and page height
+    override var height by mutableIntStateOf(480)
+    /** Pictures are shown grey while they move, as working out their dots takes a moment. */
+    var rough by mutableStateOf(false)
     init { if (file != 0L) store.read(file)?.let(::show) else file = System.currentTimeMillis() }
 
-    val canUndo get() = history.isNotEmpty()
-
     private fun show(page: Page) {
-        history.clear()
+        forget()
         items.clear()
         items.addAll(page.items)
         height = page.height
@@ -72,20 +75,6 @@ class Note(private val context: Context) {
         store.delete(id)
     }
 
-    /** Call before every change. */
-    fun remember() {
-        history.add(items.toList() to height)
-        if (history.size > 50) history.removeAt(0)
-    }
-
-    fun undo() {
-        val (last, page) = history.removeLastOrNull() ?: return
-        items.clear()
-        items.addAll(last)
-        height = page
-        selected = null
-    }
-
     fun clear() { remember(); items.clear(); height = 480; selected = null }
 
     /** Puts a template on the page, behind what's there if [keep]. */
@@ -98,36 +87,38 @@ class Note(private val context: Context) {
         selected = null
     }
 
-    fun find(id: Long?) = items.firstOrNull { it is Thing && it.id == id } as Thing?
+    override fun settle(t: Thing) = t.copy(x = t.x.coerceIn(0f, Protocol.WIDTH.toFloat()), y = t.y.coerceIn(0f, height.toFloat()))
 
-    fun replace(thing: Thing) {
-        val i = items.indexOfFirst { it is Thing && it.id == thing.id }
-        if (i >= 0) items[i] = thing
+    override fun pageLines(r: Offset): Pair<List<Target>, List<Target>> {
+        val w = Protocol.WIDTH.toFloat()
+        return listOf(Target(w / 2, w / 2), Target(r.x + 4, 4f), Target(w - r.x - 4, w - 4)) to listOf(Target(r.y + 4, 4f))
     }
 
-    fun add(text: String? = null, font: Int = 0, sticker: String? = null) {
+    fun add(new: Thing) {
         remember()
-        val id = newId()
-        val thing = Thing(id, Protocol.WIDTH / 2f, height / 2f, text = text, font = font, sticker = sticker)
+        val thing = new.copy(x = Protocol.WIDTH / 2f, y = height / 2f)
         // Under everything else if there's room, otherwise in the middle
-        val half = size(thing).y / 2
+        val half = reach(thing).y
         val bottom = items.maxOfOrNull { item ->
             when (item) {
-                is Thing -> item.y + size(item).y / 2 // ponytail: ignores turning, she can move it
+                is Thing -> item.y + reach(item).y
                 is Frame -> 0f
                 is Stroke -> if (item.eraser) 0f else item.points.maxOf { it.y } + item.width / 2
             }
         } ?: 0f
         val frame = (items.firstOrNull() as? Frame)?.let { TEMPLATES_BY_ID[it.template]?.middle }
         items.add(if (bottom == 0f && frame != null) thing.copy(x = frame.x, y = frame.y) else if (bottom + 10 + 2 * half <= height) thing.copy(y = bottom + 10 + half) else thing)
-        selected = id
+        selected = thing.id
     }
 
-    fun delete(id: Long) { remember(); items.removeAll { it is Thing && it.id == id }; selected = null }
+    fun size(t: Thing): Offset = when {
+        t.wide -> Line(t).box.let { Offset(it.width().toFloat(), it.height().toFloat()) }
+        t.text != null -> layout(t).let { l -> Offset((0 until l.lineCount).maxOf { l.getLineWidth(it) } * t.scale, l.height * t.scale) }
+        else -> image(t).let { b -> imageScale(t, b).let { Offset(b.width * it, b.height * it) } }
+    }
 
-    fun size(t: Thing): Offset =
-        if (t.text != null) layout(t).let { l -> Offset((0 until l.lineCount).maxOf { l.getLineWidth(it) } * t.scale, l.height * t.scale) }
-        else bitmap(t.sticker!!).let { b -> stickerScale(t, b).let { Offset(b.width * it, b.height * it) } }
+    /** The line that one-line text stands on, so things can be lined up with it. */
+    fun baseline(t: Thing): Float? = if (t.wide && t.angle == 0f) t.y - Line(t).box.exactCenterY() else null
 
     /** Half the width and height of [t] as it stands, turned. */
     fun reach(t: Thing): Offset {
@@ -138,8 +129,8 @@ class Note(private val context: Context) {
         return Offset(half.x * c + half.y * s, half.x * s + half.y * c)
     }
 
-    /** The topmost thing at [p], with some room for fingers. */
-    fun hit(p: Offset, items: List<Item> = this.items): Thing? = items.filterIsInstance<Thing>().lastOrNull { t ->
+    /** The things at [p], topmost first, with some room for fingers. */
+    fun hits(p: Offset, things: List<Thing>): List<Thing> = things.asReversed().filter { t ->
         val a = Math.toRadians(-t.angle.toDouble())
         val dx = p.x - t.x
         val dy = p.y - t.y
@@ -154,17 +145,27 @@ class Note(private val context: Context) {
             is Thing -> {
                 c.save()
                 c.translate(item.x, item.y)
-                c.rotate(item.angle)
-                if (item.text != null) {
+                if (item.picture == null) c.rotate(item.angle)
+                if (item.wide) Line(item).draw(c)
+                else if (item.text != null) {
                     val l = layout(item)
                     c.scale(item.scale, item.scale)
                     c.translate(-l.width / 2f, -l.height / 2f)
                     l.draw(c)
                 } else {
-                    val b = bitmap(item.sticker!!)
-                    val s = stickerScale(item, b)
-                    c.scale(s, s)
-                    c.drawBitmap(b, -b.width / 2f, -b.height / 2f, Paint(Paint.FILTER_BITMAP_FLAG))
+                    val key = "${item.picture} ${item.scale} ${item.angle} ${item.style}"
+                    if (item.picture != null && (!rough || dots.containsKey(key))) {
+                        if (dots.size > 20) dots.clear()
+                        val b = dots.getOrPut(key) { pictureDots(item) }
+                        c.translate((item.x - b.width / 2f).roundToInt() - item.x, (item.y - b.height / 2f).roundToInt() - item.y) // on whole dots
+                        c.drawBitmap(b, 0f, 0f, null)
+                    } else {
+                        if (item.picture != null) c.rotate(item.angle)
+                        val b = image(item)
+                        val s = imageScale(item, b)
+                        c.scale(s, s)
+                        c.drawBitmap(b, -b.width / 2f, -b.height / 2f, if (item.picture != null) GREY else Paint(Paint.FILTER_BITMAP_FLAG))
+                    }
                 }
                 c.restore()
             }
@@ -190,18 +191,63 @@ class Note(private val context: Context) {
         return Bitmap.createBitmap(page, 0, used.first, page.width, used.last - used.first + 1)
     }
 
-    private fun stickerScale(t: Thing, b: Bitmap) = STICKER_SIZE * t.scale / maxOf(b.width, b.height)
+    private fun image(t: Thing) = if (t.picture != null) photo(t.picture) else bitmap(t.sticker!!)
+    private fun imageScale(t: Thing, b: Bitmap) = (if (t.picture != null) PICTURE_SIZE else STICKER_SIZE) * t.scale / maxOf(b.width, b.height)
+
+    private val dots = java.util.concurrent.ConcurrentHashMap<String, Bitmap>()
+
+    /** The picture sized and turned first and only then made into dots, so they land exactly on the printer's. */
+    private fun pictureDots(t: Thing): Bitmap {
+        val r = reach(t)
+        val b = image(t)
+        val s = imageScale(t, b)
+        val out = Bitmap.createBitmap(ceil(2 * r.x).toInt().coerceAtLeast(1), ceil(2 * r.y).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+        // Shrink in one good step first, as drawing it much smaller skips pixels
+        val small = if (s < 1) Bitmap.createScaledBitmap(b, (b.width * s).roundToInt().coerceAtLeast(1), (b.height * s).roundToInt().coerceAtLeast(1), true) else b
+        Canvas(out).apply {
+            translate(out.width / 2f, out.height / 2f)
+            rotate(t.angle)
+            if (s >= 1) scale(s, s)
+            drawBitmap(small, -small.width / 2f, -small.height / 2f, Paint(Paint.FILTER_BITMAP_FLAG))
+        }
+        val pixels = IntArray(out.width * out.height).also { out.getPixels(it, 0, out.width, 0, 0, out.width, out.height) }
+        val black = dither(IntArray(pixels.size) { if (Color.alpha(pixels[it]) < 128) 255 else light(pixels[it]) }, out.width, t.style)
+        for (i in pixels.indices) pixels[i] = if (Color.alpha(pixels[i]) < 128) Color.TRANSPARENT else if (black[i]) Color.BLACK else Color.WHITE
+        out.setPixels(pixels, 0, out.width, 0, 0, out.width, out.height)
+        return out
+    }
+
+    /** One line of text with a tight box around the letters. */
+    private class Line(private val t: Thing) {
+        val box = Rect()
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(FONTS[t.font].second, Typeface.NORMAL)
+            textSize = 100 * t.scale
+            strokeJoin = Paint.Join.ROUND
+            if (t.outline) { style = Paint.Style.STROKE; strokeWidth = 6f }
+            else if (t.font >= 2) { style = Paint.Style.FILL_AND_STROKE; strokeWidth = 5f * minOf(1f, t.scale / 2) } // thin fonts
+            getTextBounds(t.text!!, 0, t.text.length, box)
+        }
+        fun draw(c: Canvas) = c.drawText(t.text!!, -box.exactCenterX(), -box.exactCenterY(), paint)
+    }
 
     private fun layout(t: Thing): StaticLayout {
         val paint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             textSize = TEXT_SIZE
             typeface = Typeface.create(FONTS[t.font].second, Typeface.NORMAL)
             // The last two fonts are thin, and lines under about 4 dots print patchy
-            if (t.font >= 2) { style = Paint.Style.FILL_AND_STROKE; strokeWidth = 1.8f / t.scale.coerceAtLeast(1f) }
+            if (t.outline) { style = Paint.Style.STROKE; strokeWidth = 4f / t.scale }
+            else if (t.font >= 2) { style = Paint.Style.FILL_AND_STROKE; strokeWidth = 1.8f / t.scale.coerceAtLeast(1f) }
         }
         val width = ((Protocol.WIDTH - 16) / t.scale).toInt() // bigger text wraps sooner
         return StaticLayout.Builder.obtain(t.text!!, 0, t.text.length, paint, width)
             .setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+    }
+
+    private val photos = java.util.concurrent.ConcurrentHashMap<String, Bitmap>()
+    private fun photo(name: String): Bitmap = photos.getOrPut(name) {
+        if (photos.size > 8) photos.clear()
+        BitmapFactory.decodeFile(context.filesDir.resolve("pictures/$name").path) ?: Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
     }
 
     private val bitmaps = java.util.concurrent.ConcurrentHashMap<String, Bitmap>()

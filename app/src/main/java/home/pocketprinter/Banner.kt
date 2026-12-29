@@ -1,6 +1,8 @@
 package home.pocketprinter
 
-import android.graphics.*
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Matrix
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -14,8 +16,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -25,138 +26,94 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.floor
 import kotlin.math.roundToInt
-import androidx.compose.ui.graphics.Color as Ink
-import androidx.compose.ui.graphics.drawscope.Stroke as Outline
 
 private const val MAX_BANNER = 6400 // 80 cm
 private const val PAPER = Protocol.WIDTH.toFloat()
-private const val GAP = 16f
-private const val ROOM = 400f // space shown at both ends of the text, enough for the biggest sticker
+private const val ROOM = 400f // space shown at both ends, enough for the biggest sticker
 
-/** A sticker whose x counts from the start or the end of the text, so it stays put when the text changes. */
-data class Pinned(val thing: Thing, val atEnd: Boolean)
-
-/** The words, starting at x = 0 and centred across the paper. */
-class Words(val text: String, font: Int, outline: Boolean, big: Boolean) {
-    private val tall = if (big) 344f else 220f
-    private val box = Rect()
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        typeface = Typeface.create(FONTS[font].second, Typeface.NORMAL)
-        textSize = 100f
-        strokeJoin = Paint.Join.ROUND
-        getTextBounds(text, 0, text.length, box)
-        // Fill the height, but don't blow up a word like "sun" that has no tall letters
-        textSize = 100 * minOf(tall / box.height().coerceAtLeast(1), tall / 75)
-        if (outline) { style = Paint.Style.STROKE; strokeWidth = 6f }
-        else if (font >= 2) { style = Paint.Style.FILL_AND_STROKE; strokeWidth = 5f } // thin fonts
-        getTextBounds(text, 0, text.length, box)
+/** Runs sideways along the paper: x is as long as it needs to be, y goes from 0 to [PAPER]. Kept by the activity. */
+class Banner(override val art: Note) : Board() {
+    /** Where the paper starts and ends. */
+    fun span(): ClosedFloatingPointRange<Float> {
+        val all = things
+        if (all.isEmpty()) return 0f..0f
+        return all.minOf { it.x - art.reach(it).x } - 12..all.maxOf { it.x + art.reach(it).x } + 12
     }
-    val baseline = PAPER / 2 - box.exactCenterY()
-    val width = box.width().toFloat()
-    val top = if (text.isEmpty()) (PAPER - tall) / 2 else baseline + box.top
-    val bottom = if (text.isEmpty()) (PAPER + tall) / 2 else baseline + box.bottom
-    fun draw(c: Canvas) = c.drawText(text, -box.left.toFloat(), baseline, paint)
-}
 
-/** Kept by the activity, so going Home and back keeps it. Everything is in print dots. */
-class Banner(private val art: Note) {
-    var text by mutableStateOf("")
-    var font by mutableIntStateOf(1)
-    var outline by mutableStateOf(false)
-    var big by mutableStateOf(false) // small uses about a third less paper
-    val stickers = mutableStateListOf<Pinned>()
-    var selected by mutableStateOf<Long?>(null)
-    var guideX by mutableStateOf<Float?>(null); private set
-    var guideY by mutableStateOf<Float?>(null); private set
+    /** Nothing may stick out over the sides of the paper, so what's too tall gets smaller. */
+    override fun settle(t: Thing): Thing {
+        val reach = art.reach(t).y
+        val most = PAPER / 2 - 2
+        val s = if (reach > most) t.copy(scale = t.scale * most / reach) else t
+        val r = minOf(reach, most)
+        return s.copy(y = s.y.coerceIn(r, PAPER - r))
+    }
 
-    fun toJson(): String = JSONObject().put("text", text).put("font", font).put("outline", outline).put("big", big)
-        .put("stickers", JSONArray().also { all -> stickers.forEach { all.put(it.thing.toJson().put("atEnd", it.atEnd)) } }).toString()
+    override fun pageLines(r: Offset) =
+        emptyList<Target>() to listOf(Target(PAPER / 2, PAPER / 2), Target(r.y + 2, 2f), Target(PAPER - r.y - 2, PAPER - 2))
+
+    /** Adds [t] after everything else, [tall] dots high. */
+    private fun add(t: Thing, tall: Float) {
+        remember()
+        val sized = settle(t.copy(y = PAPER / 2, scale = (t.scale * tall / art.size(t).y.coerceAtLeast(1f)).coerceIn(t.limits)))
+        val x = if (things.isEmpty()) 0f else span().endInclusive - 12 + GAP + art.reach(sized).x
+        items.add(sized.copy(x = x))
+        selected = t.id
+    }
+
+    /** 220 dots high, but words like "sun" with no tall letters don't get blown up to that. */
+    fun addText(text: String, font: Int, outline: Boolean) {
+        val t = Thing(newId(), 0f, 0f, text = text, font = font, outline = outline, wide = true)
+        add(t, minOf(220f, art.size(t).y * 220 / 75))
+    }
+    fun addSticker(sticker: String) = add(Thing(newId(), 0f, 0f, sticker = sticker), 176f)
+    fun addPicture(picture: String) = add(Thing(newId(), 0f, 0f, picture = picture), 340f)
+
+    /** Keeps the start of the text where it is, and moves what comes after it along. */
+    fun changeText(old: Thing, text: String, font: Int, outline: Boolean) {
+        remember()
+        val new = settle(old.copy(text = text, font = font, outline = outline))
+        val before = art.reach(old).x
+        val longer = 2 * (art.reach(new).x - before)
+        things.filter { it.id != old.id && it.x > old.x + before }.forEach { replace(it.copy(x = it.x + longer)) }
+        replace(new.copy(x = old.x + longer / 2))
+    }
+
+    fun fillPaper(t: Thing) = change(t.copy(y = PAPER / 2, scale = t.scale * 344 / (2 * art.reach(t).y)))
+    fun clear() { remember(); items.clear(); selected = null }
+
+    fun toJson(): String = JSONObject().put("items", JSONArray().also { all -> things.forEach { all.put(it.toJson()) } }).toString()
 
     fun load(json: String) {
         val o = JSONObject(json)
-        text = o.getString("text"); font = o.getInt("font").coerceIn(FONTS.indices); outline = o.getBoolean("outline"); big = o.getBoolean("big")
-        val all = o.getJSONArray("stickers")
-        stickers.clear()
-        for (i in 0 until all.length()) all.getJSONObject(i).let { stickers.add(Pinned(thingFrom(it), it.getBoolean("atEnd"))) }
+        items.clear()
+        if (o.has("items")) o.getJSONArray("items").let { all -> for (i in 0 until all.length()) items.add(thingFrom(all.getJSONObject(i))) }
+        else loadVersion2(o)
     }
 
-    fun clear() { text = ""; stickers.clear(); selected = null }
-
-    val words by derivedStateOf { Words(text.trim(), font, outline, big) }
-    val empty get() = words.text.isEmpty() && stickers.isEmpty()
-
-    fun placed(): List<Thing> = stickers.map { if (it.atEnd) it.thing.copy(x = it.thing.x + words.width) else it.thing }
-    fun selectedThing() = placed().firstOrNull { it.id == selected }
-
-    /** Where the paper starts and ends. */
-    fun span(): ClosedFloatingPointRange<Float> {
-        val all = placed()
-        val from = all.minOfOrNull { it.x - art.reach(it).x } ?: 0f
-        val to = all.maxOfOrNull { it.x + art.reach(it).x } ?: 0f
-        return if (words.text.isEmpty() && all.isNotEmpty()) from - 12..to + 12 else minOf(from, 0f) - 12..maxOf(to, words.width) + 12
-    }
-
-    fun add(sticker: String) {
-        val new = Thing(newId(), 0f, PAPER / 2, sticker = sticker)
-        val sized = new.copy(scale = ((words.bottom - words.top) * .8f / (2 * art.reach(new).y)).coerceIn(new.limits))
-        val end = if (empty) 0f else span().endInclusive - 12 + GAP
-        stickers.add(Pinned(sized, true))
-        put(sized.copy(x = end + art.reach(sized).x))
-        selected = new.id
-    }
-
-    /** Saves [t], given with its x from the start of the text, and keeps it on the paper. */
-    fun put(t: Thing) {
-        val i = stickers.indexOfFirst { it.thing.id == t.id }
-        if (i < 0) return
-        val reach = art.reach(t).y
-        val y = if (2 * reach >= PAPER) PAPER / 2 else t.y.coerceIn(reach, PAPER - reach)
-        val atEnd = t.x > words.width / 2
-        stickers[i] = Pinned(t.copy(x = if (atEnd) t.x - words.width else t.x, y = y), atEnd)
-    }
-
-    fun delete(id: Long) { stickers.removeAll { it.thing.id == id }; selected = null }
-
-    /** Moves [raw] onto nearby lines of the text, the paper and the other stickers. True if a new line was caught. */
-    fun putSnapped(raw: Thing, within: Float): Boolean {
-        val w = words
-        val angle = snap(raw.angle, (-8..8).map { it * 90f }, 5f) ?: raw.angle
-        val same = (w.bottom - w.top) / (art.size(raw).y / raw.scale) // as tall as the text
-        val t = raw.copy(angle = angle, scale = snap(raw.scale, listOf(same), same * .05f)?.coerceIn(raw.limits) ?: raw.scale)
-        val r = art.reach(t)
-        // Each target is where the middle has to go, with the line to show for it
-        val xs = buildList {
-            if (w.text.isNotEmpty()) { add(-GAP - r.x to 0f); add(w.width + GAP + r.x to w.width); add(w.width / 2 to w.width / 2) }
-            for (o in placed()) if (o.id != t.id) {
-                val or = art.reach(o).x
-                add(o.x - or - GAP - r.x to o.x - or); add(o.x + or + GAP + r.x to o.x + or); add(o.x to o.x)
-            }
+    /** Up to version 2.2 there was one fixed text, with stickers placed from its start or end. */
+    private fun loadVersion2(o: JSONObject) {
+        var width = 0f
+        if (o.getString("text").isNotBlank()) {
+            addText(o.getString("text").trim(), o.getInt("font").coerceIn(FONTS.indices), o.getBoolean("outline"))
+            things[0].let { if (o.getBoolean("big")) fillPaper(it) }
+            width = art.size(things[0]).x
+            replace(things[0].copy(x = width / 2))
         }
-        val ys = listOf(
-            PAPER / 2 to PAPER / 2, w.top + r.y to w.top, w.bottom - r.y to w.bottom, w.baseline - r.y to w.baseline,
-            r.y + 2 to 2f, PAPER - r.y - 2 to PAPER - 2,
-        )
-        val x = snap(t.x, xs.map { it.first }, within)
-        val y = snap(t.y, ys.map { it.first }, within)
-        val lineX = xs.firstOrNull { it.first == x }?.second
-        val lineY = ys.firstOrNull { it.first == y }?.second
-        val caught = (lineX != null && lineX != guideX) || (lineY != null && lineY != guideY)
-        guideX = lineX
-        guideY = lineY
-        put(t.copy(x = x ?: t.x, y = y ?: t.y))
-        return caught
+        val all = o.getJSONArray("stickers")
+        for (i in 0 until all.length()) all.getJSONObject(i).let { s -> thingFrom(s).let { items.add(if (s.getBoolean("atEnd")) it.copy(x = it.x + width) else it) } }
+        selected = null
+        forget()
     }
-
-    fun clearGuides() { guideX = null; guideY = null }
-
-    fun draw(c: Canvas) { words.draw(c); art.draw(c, placed()) }
 
     /** Turned sideways, ready to print. */
     fun picture(): Bitmap {
         val span = span()
-        val page = blank((span.endInclusive - span.start).roundToInt(), Protocol.WIDTH)
-        draw(Canvas(page).apply { translate(-span.start, 0f) })
+        val start = floor(span.start) // whole dots, so pictures stay sharp
+        val page = blank((span.endInclusive - start).roundToInt(), Protocol.WIDTH)
+        art.draw(Canvas(page).apply { translate(-start, 0f) }, items.toList())
         return Bitmap.createBitmap(page, 0, 0, page.width, page.height, Matrix().apply { postRotate(90f) }, false)
     }
 }
@@ -165,94 +122,77 @@ class Banner(private val art: Note) {
 fun BannerScreen(printing: Printing, note: Note, banner: Banner, back: () -> Unit) {
     var picking by remember { mutableStateOf(false) }
     var closer by remember { mutableStateOf(false) }
+    var writing by remember { mutableStateOf<Thing?>(null) } // id 0 is a new text
+    val choosePicture = rememberPicturePicker(banner::addPicture)
     TopRow("Banner", back)
-    OutlinedTextField(banner.text, { if (it.length <= 60) banner.text = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("What should it say?") })
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FONTS.forEachIndexed { i, (label, _) -> FilterChip(banner.font == i, { banner.font = i }, { Text(label) }) }
-    }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(!banner.big, { banner.big = false }, { Text("Small") })
-        FilterChip(banner.big, { banner.big = true }, { Text("Big") })
-        FilterChip(banner.outline, { banner.outline = !banner.outline }, { Text("Colour in") })
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button({ picking = true }) { Text("Add sticker") }
-        if (!banner.empty) {
+        Button({ writing = Thing(0, 0f, 0f, text = "", font = 1) }) { Text("Text") }
+        Button({ picking = true }) { Text("Stickers") }
+        Button(choosePicture) { Text("Picture") }
+        OutlinedButton(banner::undo, enabled = banner.canUndo) { Text("Undo") }
+        if (banner.items.isNotEmpty()) {
             OutlinedButton({ closer = !closer }) { Text(if (closer) "See it all" else "Closer") }
             TextButton(banner::clear) { Text("Clear") }
         }
     }
-    if (banner.empty) Text("Type something and it will print sideways along the paper")
+    if (banner.items.isEmpty()) Text("Add text, stickers or pictures, and they print sideways along the paper")
     else {
         val span = banner.span()
         val length = (span.endInclusive - span.start).roundToInt()
-        BannerEditor(banner, note, closer)
-        banner.selectedThing()?.let { t -> ThingButtons(t, banner::put, { banner.delete(t.id) }) }
-        if (length > MAX_BANNER) Text("That's longer than 80 cm. Try fewer words, or Small")
+        BannerEditor(banner, closer)
+        banner.find(banner.selected)?.let { t ->
+            ThingButtons(banner, t, { writing = it }) { OutlinedButton({ banner.fillPaper(t) }) { Text("Fill paper") } }
+        }
+        if (length > MAX_BANNER) Text("That's longer than 80 cm. Try fewer words, or make things smaller")
         else PrintControls(printing, length) { banner.selected = null; printing.print(banner.picture()) }
     }
-    if (picking) StickerSheet(note, { picking = false }) { banner.add(it); picking = false }
+    if (picking) StickerSheet(note, { picking = false }) { banner.addSticker(it); picking = false }
+    writing?.let { old ->
+        TextDialog(old, { writing = null }) { text, font, outline ->
+            val line = text.replace('\n', ' ')
+            if (old.id == 0L) banner.addText(line, font, outline) else banner.changeText(old, line, font, outline)
+            writing = null
+        }
+    }
 }
 
 @Composable
-private fun BannerEditor(banner: Banner, note: Note, closer: Boolean) {
+private fun BannerEditor(banner: Banner, closer: Boolean) {
     val haptics = LocalHapticFeedback.current
-    var held by remember { mutableStateOf<ClosedFloatingPointRange<Float>?>(null) } // nothing shifts during a drag
+    var held by remember { mutableStateOf(false) }
     val span = banner.span()
-    val view = held ?: (minOf(span.start, -ROOM)..maxOf(span.endInclusive, banner.words.width + ROOM))
+    // The zoom must never follow the size or place of a thing, or resizing one looks like resizing the whole banner.
+    // It's only worked out again when something is added, removed or rewritten. Otherwise the view can grow, and scrolls.
+    val content = banner.things.map { it.id to it.text }.toSet()
+    var view by remember(content) { mutableStateOf(span.start - ROOM..span.endInclusive + ROOM) }
+    LaunchedEffect(span, held) {
+        if (!held && (span.start < view.start || span.endInclusive > view.endInclusive))
+            view = minOf(view.start, span.start - 60)..maxOf(view.endInclusive, span.endInclusive + 60)
+    }
     val length = view.endInclusive - view.start
     val now by rememberUpdatedState(view)
     val accent = MaterialTheme.colorScheme.primary
 
     BoxWithConstraints(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.outlineVariant)) {
-        // The zoom must never follow a sticker's size or place, or resizing a sticker looks like resizing the banner.
-        // If a sticker goes outside the view, the view gets longer and scrolls.
-        val dot = remember(closer, maxWidth, banner.words, banner.stickers.size) { if (closer) 190.dp / PAPER else maxWidth / length }
-        val start = with(LocalDensity.current) { if (closer) (dot * (ROOM - 40)).roundToPx() else 0 }
+        val dot = remember(closer, maxWidth, content) { if (closer) 190.dp / PAPER else maxWidth / length }
+        val start = with(LocalDensity.current) { if (closer) (dot * (span.start - view.start - 30)).roundToPx() else 0 }
         val scroll = key(closer) { rememberScrollState(start) }
-        val size = Modifier.height(dot * PAPER).width(dot * length)
         Row(Modifier.horizontalScroll(scroll)) {
-        Canvas(size.pointerInput(banner) {
-            var raw: Thing? = null
-            fun dots() = (now.endInclusive - now.start) / this.size.width
-            val movable = object : Movable {
-                override fun grab(at: Offset): Boolean {
-                    val hit = note.hit(Offset(at.x * dots() + now.start, at.y * dots()), banner.placed()) ?: return false
-                    banner.selected = hit.id
-                    return true
-                }
-                override fun hasSelection() = banner.selectedThing() != null
-                override fun deselect() { banner.selected = null }
-                override fun begin() { held = now; raw = banner.selectedThing() }
-                override fun change(pan: Offset, zoom: Float, turn: Float) {
-                    val r = raw ?: return
-                    val next = r.copy(
-                        x = (r.x + pan.x * dots()).coerceIn(now), y = (r.y + pan.y * dots()).coerceIn(0f, PAPER),
-                        scale = (r.scale * zoom).coerceIn(r.limits), angle = r.angle + turn,
-                    )
-                    raw = next
-                    if (banner.putSnapped(next, maxOf(8f, 7.dp.toPx() * dots()))) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                }
-                override fun end() { held = null; raw = null; banner.clearGuides() }
-            }
-            awaitEachGesture { moveThings(movable) }
-        }) {
-            val zoom = this.size.width / length
-            withTransform({ scale(zoom, zoom, Offset.Zero); translate(-view.start, 0f) }) {
-                drawRect(Ink.White, Offset(span.start, 0f), Size(span.endInclusive - span.start, PAPER))
-                banner.draw(drawContext.canvas.nativeCanvas)
-                val line = 1.5.dp.toPx() / zoom
-                banner.guideX?.let { drawLine(accent, Offset(it, 0f), Offset(it, PAPER), line) }
-                banner.guideY?.let { drawLine(accent, Offset(view.start, it), Offset(view.endInclusive, it), line) }
-                banner.selectedThing()?.let { t ->
-                    rotate(t.angle, Offset(t.x, t.y)) {
-                        val s = note.size(t) + Offset(12f, 12f)
-                        val dash = 5.dp.toPx() / zoom
-                        drawRect(accent, Offset(t.x - s.x / 2, t.y - s.y / 2), Size(s.x, s.y), style = Outline(line, pathEffect = PathEffect.dashPathEffect(floatArrayOf(dash, dash))))
-                    }
+            Canvas(Modifier.height(dot * PAPER).width(dot * length).pointerInput(banner) {
+                fun dots() = (now.endInclusive - now.start) / size.width
+                val mover = Mover(
+                    banner, { Offset(it.x * dots() + now.start, it.y * dots()) }, ::dots, 7.dp.toPx(), { held = it },
+                    { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) },
+                )
+                awaitEachGesture { moveThings(mover) }
+            }) {
+                val zoom = size.width / length
+                withTransform({ scale(zoom, zoom, Offset.Zero); translate(-view.start, 0f) }) {
+                    drawRect(Color.White, Offset(span.start, 0f), Size(span.endInclusive - span.start, PAPER))
+                    banner.art.draw(drawContext.canvas.nativeCanvas, banner.items)
+                    drawSelection(banner, accent, 1.dp.toPx() / zoom, Offset(view.start, 0f), Offset(view.endInclusive, PAPER))
                 }
             }
-        }
         }
     }
 }

@@ -3,7 +3,7 @@ package home.pocketprinter
 import android.graphics.Bitmap
 import android.graphics.Color
 
-private fun light(p: Int) = (Color.red(p) * 30 + Color.green(p) * 59 + Color.blue(p) * 11) / 100
+internal fun light(p: Int) = (Color.red(p) * 30 + Color.green(p) * 59 + Color.blue(p) * 11) / 100
 
 private fun Bitmap.pixels() = IntArray(width * height).also { getPixels(it, 0, width, 0, 0, width, height) }
 

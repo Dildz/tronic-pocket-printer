@@ -24,7 +24,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke as Outline
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +45,8 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
     var picking by rememberSaveable { mutableStateOf(startWithStickers) }
     var writing by remember { mutableStateOf<Thing?>(null) } // id 0 is a new text
     var clearing by remember { mutableStateOf(false) }
+    val choosePicture = rememberPicturePicker { note.add(Thing(newId(), 0f, 0f, picture = it)); tool = Tool.MOVE }
+    val haptics = LocalHapticFeedback.current
     val live = remember { mutableStateListOf<Offset>() } // the line being drawn
     val selected = note.find(note.selected)
     val accent = MaterialTheme.colorScheme.primary
@@ -51,9 +55,10 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
         TopRow("Note", back)
         TextButton(openSaved) { Text("My notes") }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button({ writing = Thing(0, 0f, 0f, text = "") }) { Text("Text") }
         Button({ picking = true }) { Text("Stickers") }
+        Button(choosePicture) { Text("Picture") }
         OutlinedButton(note::undo, enabled = note.canUndo) { Text("Undo") }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -65,23 +70,8 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
             Modifier.fillMaxWidth().aspectRatio(Protocol.WIDTH / note.height.toFloat()).clipToBounds().pointerInput(tool, note.height) {
                 val dots = Protocol.WIDTH / size.width.toFloat()
                 if (tool == Tool.MOVE) {
-                    val movable = object : Movable {
-                        override fun grab(at: Offset): Boolean { note.selected = note.hit(at * dots)?.id ?: return false; return true }
-                        override fun hasSelection() = note.find(note.selected) != null
-                        override fun deselect() { note.selected = null }
-                        override fun begin() = note.remember()
-                        override fun change(pan: Offset, zoom: Float, turn: Float) {
-                            val t = note.find(note.selected) ?: return
-                            note.replace(
-                                t.copy(
-                                    x = (t.x + pan.x * dots).coerceIn(0f, Protocol.WIDTH.toFloat()), y = (t.y + pan.y * dots).coerceIn(0f, note.height.toFloat()),
-                                    scale = (t.scale * zoom).coerceIn(t.limits), angle = t.angle + turn,
-                                )
-                            )
-                        }
-                        override fun end() {}
-                    }
-                    awaitEachGesture { moveThings(movable) }
+                    val mover = Mover(note, { it * dots }, { dots }, 7.dp.toPx(), {}, { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) })
+                    awaitEachGesture { moveThings(mover) }
                 }
                 else awaitEachGesture {
                     val down = awaitFirstDown()
@@ -106,22 +96,12 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
                 val canvas = drawContext.canvas.nativeCanvas
                 note.draw(canvas)
                 if (live.isNotEmpty()) note.drawStroke(canvas, live, tool.width, tool == Tool.ERASER)
-                if (selected != null) rotate(selected.angle, Offset(selected.x, selected.y)) {
-                    val s = note.size(selected) + Offset(16f, 16f)
-                    drawRect(
-                        accent, Offset(selected.x - s.x / 2, selected.y - s.y / 2), Size(s.x, s.y),
-                        style = Outline(2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))),
-                    )
-                }
+                drawSelection(note, accent, 1.dp.toPx() / zoom, Offset.Zero, Offset(Protocol.WIDTH.toFloat(), note.height.toFloat()))
             }
         }
     }
 
-    if (selected != null) {
-        ThingButtons(selected, { note.remember(); note.replace(it) }, { note.delete(selected.id) }) {
-            if (selected.text != null) OutlinedButton({ writing = selected }) { Text("Change text") }
-        }
-    }
+    if (selected != null) ThingButtons(note, selected, { writing = it })
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton({ note.startNew(); tool = Tool.MEDIUM }, enabled = note.items.isNotEmpty()) { Text("New note") }
         OutlinedButton({ note.remember(); note.height += 160 }, enabled = note.height < MAX_NOTE) { Text("Longer page") }
@@ -137,11 +117,11 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
     if (used == 0) Text("Draw something, or add text or a sticker")
     else PrintControls(printing, used) { note.picture(items, note.height)?.let(printing::print) }
 
-    if (picking) StickerSheet(note, { picking = false }) { note.add(sticker = it); tool = Tool.MOVE; picking = false }
+    if (picking) StickerSheet(note, { picking = false }) { note.add(Thing(newId(), 0f, 0f, sticker = it)); tool = Tool.MOVE; picking = false }
     writing?.let { old ->
-        TextDialog(old, { writing = null }) { text, font ->
-            if (old.id == 0L) note.add(text = text, font = font)
-            else { note.remember(); note.replace(old.copy(text = text, font = font)) }
+        TextDialog(old, { writing = null }) { text, font, outline ->
+            if (old.id == 0L) note.add(Thing(newId(), 0f, 0f, text = text, font = font, outline = outline))
+            else note.change(old.copy(text = text, font = font, outline = outline))
             tool = Tool.MOVE
             writing = null
         }
@@ -177,17 +157,19 @@ fun StickerSheet(note: Note, close: () -> Unit, choose: (String) -> Unit) {
 }
 
 @Composable
-private fun TextDialog(old: Thing, close: () -> Unit, done: (String, Int) -> Unit) {
+fun TextDialog(old: Thing, close: () -> Unit, done: (String, Int, Boolean) -> Unit) {
     var text by rememberSaveable { mutableStateOf(old.text.orEmpty()) }
     var font by rememberSaveable { mutableIntStateOf(old.font) }
+    var outline by rememberSaveable { mutableStateOf(old.outline) }
     AlertDialog(
-        close, { Button({ done(text.trim(), font) }, enabled = text.isNotBlank()) { Text("OK") } },
+        close, { Button({ done(text.trim(), font, outline) }, enabled = text.isNotBlank()) { Text("OK") } },
         dismissButton = { TextButton(close) { Text("Cancel") } }, title = { Text("Text") },
         text = {
             Column {
                 OutlinedTextField(text, { if (it.length <= 500) text = it }, Modifier.fillMaxWidth(), minLines = 3, maxLines = 6)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FONTS.forEachIndexed { i, (label, _) -> FilterChip(font == i, { font = i }, { Text(label) }) }
+                    FilterChip(outline, { outline = !outline }, { Text("Colour in") })
                 }
             }
         },
