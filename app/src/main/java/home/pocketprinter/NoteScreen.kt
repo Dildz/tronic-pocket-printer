@@ -43,6 +43,7 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
     var clearing by remember { mutableStateOf(false) }
     val live = remember { mutableStateListOf<Offset>() } // the line being drawn
     val selected = note.find(note.selected)
+    val accent = MaterialTheme.colorScheme.primary
 
     TopRow("Note", back)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -58,7 +59,25 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
         Canvas(
             Modifier.fillMaxWidth().aspectRatio(Protocol.WIDTH / note.height.toFloat()).clipToBounds().pointerInput(tool, note.height) {
                 val dots = Protocol.WIDTH / size.width.toFloat()
-                if (tool == Tool.MOVE) awaitEachGesture { moveThings(note, dots) }
+                if (tool == Tool.MOVE) {
+                    val movable = object : Movable {
+                        override fun grab(at: Offset): Boolean { note.selected = note.hit(at * dots)?.id ?: return false; return true }
+                        override fun hasSelection() = note.find(note.selected) != null
+                        override fun deselect() { note.selected = null }
+                        override fun begin() = note.remember()
+                        override fun change(pan: Offset, zoom: Float, turn: Float) {
+                            val t = note.find(note.selected) ?: return
+                            note.replace(
+                                t.copy(
+                                    x = (t.x + pan.x * dots).coerceIn(0f, Protocol.WIDTH.toFloat()), y = (t.y + pan.y * dots).coerceIn(0f, note.height.toFloat()),
+                                    scale = (t.scale * zoom).coerceIn(t.limits), angle = t.angle + turn,
+                                )
+                            )
+                        }
+                        override fun end() {}
+                    }
+                    awaitEachGesture { moveThings(movable) }
+                }
                 else awaitEachGesture {
                     val down = awaitFirstDown()
                     down.consume()
@@ -85,7 +104,7 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
                 if (selected != null) rotate(selected.angle, Offset(selected.x, selected.y)) {
                     val s = note.size(selected) + Offset(16f, 16f)
                     drawRect(
-                        Color(0xFFE8685C), Offset(selected.x - s.x / 2, selected.y - s.y / 2), Size(s.x, s.y),
+                        accent, Offset(selected.x - s.x / 2, selected.y - s.y / 2), Size(s.x, s.y),
                         style = Outline(2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))),
                     )
                 }
@@ -94,10 +113,8 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
     }
 
     if (selected != null) {
-        Text("Drag to move, use two fingers to resize and turn")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        ThingButtons(selected, { note.remember(); note.replace(it) }, { note.delete(selected.id) }) {
             if (selected.text != null) OutlinedButton({ writing = selected }) { Text("Change text") }
-            OutlinedButton({ note.delete(selected.id) }) { Text("Delete") }
         }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -127,35 +144,6 @@ fun NoteScreen(printing: Printing, note: Note, startWithStickers: Boolean, back:
         { clearing = false }, { TextButton({ note.clear(); clearing = false }) { Text("Clear the page") } },
         dismissButton = { TextButton({ clearing = false }) { Text("Keep it") } }, title = { Text("Start again?") },
     )
-}
-
-/** One finger moves the thing under it. A second finger, anywhere on the page, resizes and turns it. */
-private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.moveThings(note: Note, dots: Float) {
-    val down = awaitFirstDown()
-    var id = note.hit(down.position * dots)?.id
-    if (id != null) { note.selected = id; down.consume() }
-    var changed = false
-    var tapped = true
-    while (true) {
-        val event = awaitPointerEvent()
-        if (event.changes.none { it.pressed }) break
-        if (event.changes.count { it.pressed } > 1 && id == null) id = note.selected
-        val pan = event.calculatePan()
-        if ((event.changes[0].position - down.position).getDistance() > viewConfiguration.touchSlop) tapped = false
-        val thing = note.find(id) ?: continue // not on anything: let the page scroll
-        if (tapped && event.changes.size == 1) continue
-        if (!changed) { note.remember(); changed = true }
-        note.replace(
-            thing.copy(
-                x = (thing.x + pan.x * dots).coerceIn(0f, Protocol.WIDTH.toFloat()),
-                y = (thing.y + pan.y * dots).coerceIn(0f, note.height.toFloat()),
-                scale = (thing.scale * event.calculateZoom()).coerceIn(note.limits(thing)),
-                angle = thing.angle + event.calculateRotation(),
-            )
-        )
-        event.changes.forEach { it.consume() }
-    }
-    if (id == null && tapped) note.selected = null
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

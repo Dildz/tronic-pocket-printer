@@ -52,6 +52,13 @@ class ProtocolTest {
         assertEquals(0..99, inkedRows(rows))
     }
 
+    @Test fun snapping() {
+        assertEquals(100f, snap(94f, listOf(0f, 100f), 8f))
+        assertEquals(10f, snap(8f, listOf(0f, 10f), 8f)) // the nearest, not the first
+        assertNull(snap(50f, listOf(0f, 100f), 8f))
+        assertNull(snap(50f, emptyList(), 8f))
+    }
+
     @Test fun packets() {
         val packets = Protocol.dataPackets(ByteArray(48) { -1 }, 96)
         assertEquals(2, packets.size) // padded to an even number

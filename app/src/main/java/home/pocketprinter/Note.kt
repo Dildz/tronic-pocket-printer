@@ -23,7 +23,10 @@ class Frame(val template: Int) : Item
 data class Thing(
     val id: Long, val x: Float, val y: Float, val scale: Float = 1f, val angle: Float = 0f,
     val text: String? = null, val font: Int = 0, val sticker: String? = null,
-) : Item
+) : Item {
+    /** Smallest and biggest scale. Text stays at 22 dots or more, the smallest that printed clearly. */
+    val limits get() = if (text != null) .5f..5f else .35f..2.2f
+}
 
 val FONTS = listOf("Plain" to "sans-serif", "Bold" to "sans-serif-black", "Handwriting" to "casual", "Fancy" to "cursive")
 
@@ -89,15 +92,21 @@ class Note(private val context: Context) {
 
     fun delete(id: Long) { remember(); items.removeAll { it is Thing && it.id == id }; selected = null }
 
-    /** Text stays at 22 dots or more, the smallest that printed clearly. */
-    fun limits(t: Thing) = if (t.text != null) .5f..5f else .35f..2.2f
-
     fun size(t: Thing): Offset =
         if (t.text != null) layout(t).let { l -> Offset((0 until l.lineCount).maxOf { l.getLineWidth(it) } * t.scale, l.height * t.scale) }
         else bitmap(t.sticker!!).let { b -> stickerScale(t, b).let { Offset(b.width * it, b.height * it) } }
 
+    /** Half the width and height of [t] as it stands, turned. */
+    fun reach(t: Thing): Offset {
+        val a = Math.toRadians(t.angle.toDouble())
+        val c = abs(cos(a)).toFloat()
+        val s = abs(sin(a)).toFloat()
+        val half = size(t) / 2f
+        return Offset(half.x * c + half.y * s, half.x * s + half.y * c)
+    }
+
     /** The topmost thing at [p], with some room for fingers. */
-    fun hit(p: Offset): Thing? = items.filterIsInstance<Thing>().lastOrNull { t ->
+    fun hit(p: Offset, items: List<Item> = this.items): Thing? = items.filterIsInstance<Thing>().lastOrNull { t ->
         val a = Math.toRadians(-t.angle.toDouble())
         val dx = p.x - t.x
         val dy = p.y - t.y

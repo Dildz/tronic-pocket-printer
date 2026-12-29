@@ -28,7 +28,7 @@ import kotlin.math.roundToInt
 class MainActivity : ComponentActivity() {
     private val printing = Printing(this)
     private val note by lazy { Note(applicationContext) } // here, so going Home and back keeps it
-    private val banner = Banner()
+    private val banner by lazy { Banner(note) }
     private var shared by mutableStateOf<Uri?>(null) // a picture sent from another app
 
     override fun onCreate(savedInstanceState: Bundle?) {
