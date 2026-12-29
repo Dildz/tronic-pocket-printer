@@ -27,7 +27,10 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.core.content.edit
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -127,15 +130,19 @@ class Banner(override val art: Note) : Board() {
     }
 }
 
-/** Sideways and full screen, as banners are long and low. */
+/** Upright, or sideways on the full screen. The workspace never changes size while editing, only with that button. */
 @Composable
 fun BannerScreen(printing: Printing, note: Note, banner: Banner, back: () -> Unit) {
     val activity = LocalActivity.current
-    DisposableEffect(activity) {
+    val settings = LocalContext.current.getSharedPreferences("settings", 0)
+    var full by remember { mutableStateOf(settings.getBoolean("bannerFull", false)) }
+    DisposableEffect(activity, full) {
         val bars = activity?.window?.insetsController
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        bars?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        bars?.hide(WindowInsets.Type.systemBars())
+        if (full) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            bars?.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars?.hide(WindowInsets.Type.systemBars())
+        }
         onDispose {
             activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             bars?.show(WindowInsets.Type.systemBars())
@@ -148,39 +155,62 @@ fun BannerScreen(printing: Printing, note: Note, banner: Banner, back: () -> Uni
     val choosePicture = rememberPicturePicker(banner::addPicture)
     val selected = banner.find(banner.selected)
 
+    val fullButton = @Composable {
+        IconButton({ full = !full; settings.edit { putBoolean("bannerFull", full) } }) {
+            Icon(painterResource(if (full) R.drawable.ic_fullscreen_exit else R.drawable.ic_fullscreen), if (full) "Upright" else "Full screen", Modifier.size(32.dp))
+        }
+    }
+    val addButtons = @Composable {
+        Button({ writing = Thing(0, 0f, 0f, text = "", font = 1, wide = true) }) { Text("Text") }
+        Button({ picking = true }) { Text("Stickers") }
+        Button(choosePicture) { Text("Picture") }
+        OutlinedButton(banner::undo, enabled = banner.canUndo) { Text("Undo") }
+        if (banner.items.isNotEmpty()) {
+            OutlinedButton({ all = !all }) { Text(if (all) "Closer" else "See it all") }
+            TextButton(banner::clear) { Text("Clear") }
+        }
+    }
+    val thingButtons = @Composable { t: Thing ->
+        ThingButtons(banner, t) { writing = it }
+        OutlinedButton({ banner.fillPaper(t) }) { Text("Fill paper") }
+    }
+    val printControls = @Composable {
+        val length = banner.span().let { (it.endInclusive - it.start).roundToInt() }
+        if (length > MAX_BANNER) Text("That's longer than 80 cm. Try fewer words, or make things smaller")
+        else PrintControls(printing, length) { printing.print(banner.picture()) }
+    }
+    val hint = "Add text, stickers or pictures, and they print sideways along the paper"
+
     // Only the camera hole: the keyboard and the bars that come with windows go over it, or the workspace would change size
-    Column(Modifier.fillMaxSize().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 4.dp)) {
-        // Always one row, so the workspace stays the same size
+    if (full) Column(Modifier.fillMaxSize().displayCutoutPadding().padding(horizontal = 10.dp, vertical = 4.dp)) {
         Row(Modifier.height(48.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             // Two separate rows: swapping the buttons inside one crashed Compose
             if (selected != null) ButtonRow(Modifier.weight(1f)) {
                 Button({ banner.selected = null }) { Text("Done") }
                 OutlinedButton(banner::undo, enabled = banner.canUndo) { Text("Undo") }
-                ThingButtons(banner, selected) { writing = it }
-                OutlinedButton({ banner.fillPaper(selected) }) { Text("Fill paper") }
+                thingButtons(selected)
             } else ButtonRow(Modifier.weight(1f)) {
                 TextButton(back, Modifier.semantics { contentDescription = "Back" }) { Text("←", fontSize = 26.sp) }
-                Button({ writing = Thing(0, 0f, 0f, text = "", font = 1, wide = true) }) { Text("Text") }
-                Button({ picking = true }) { Text("Stickers") }
-                Button(choosePicture) { Text("Picture") }
-                OutlinedButton(banner::undo, enabled = banner.canUndo) { Text("Undo") }
-                if (banner.items.isNotEmpty()) {
-                    OutlinedButton({ all = !all }) { Text(if (all) "Closer" else "See it all") }
-                    TextButton(banner::clear) { Text("Clear") }
-                }
+                addButtons()
             }
             if (selected == null && banner.items.isNotEmpty()) Button({ ready = true }) { Text("Print") }
+            fullButton()
         }
-        if (banner.items.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Add text, stickers or pictures, and they print sideways along the paper") }
-        else BannerEditor(banner, all)
+        if (banner.items.isEmpty()) Box(Modifier.fillMaxSize(), Alignment.Center) { Text(hint) }
+        else BannerEditor(banner, all, Modifier.fillMaxSize())
+    } else Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(16.dp)) {
+        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { TopRow("Banner", back); fullButton() }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { addButtons() }
+        if (banner.items.isEmpty()) Text(hint)
+        else {
+            BannerEditor(banner, all, Modifier.fillMaxWidth().height(310.dp))
+            if (selected != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) { thingButtons(selected) }
+            printControls()
+        }
     }
     if (picking) StickerSheet(note, { picking = false }) { banner.addSticker(it); picking = false }
     if (ready) AlertDialog({ ready = false }, { TextButton({ ready = false }) { Text("Close") } }, text = {
-        val length = banner.span().let { (it.endInclusive - it.start).roundToInt() }
-        Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) {
-            if (length > MAX_BANNER) Text("That's longer than 80 cm. Try fewer words, or make things smaller")
-            else PrintControls(printing, length) { printing.print(banner.picture()) }
-        }
+        Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(8.dp)) { printControls() }
     })
     writing?.let { old ->
         TextDialog(old, { writing = null }) { text, font, outline ->
@@ -200,7 +230,7 @@ private class Camera(val zoom: Float, left: Float) { var left by mutableFloatSta
 
 /** Only the person moves the view. It must never follow the size or place of a thing, or resizing one looks like resizing the whole banner. */
 @Composable
-private fun BannerEditor(banner: Banner, all: Boolean) = BoxWithConstraints(Modifier.fillMaxSize()) {
+private fun BannerEditor(banner: Banner, all: Boolean, modifier: Modifier) = BoxWithConstraints(modifier) {
     val haptics = LocalHapticFeedback.current
     val accent = MaterialTheme.colorScheme.primary
     val slider = 36.dp
