@@ -20,13 +20,21 @@ The ✂ label shows how long the print will be. Drag it to change the length, or
 
 You need Android 13 or newer.
 
-1. Download the APK from the [latest release](https://github.com/Dildz/tronic-pocket-printer/releases/latest) and open it on your phone.
-2. Allow installs from your browser or file manager if Android asks.
-3. Switch the printer on, open the app and allow Nearby devices.
+1. Download `tronic-pocket-printer-vX.Y.apk` from the [latest release](../../releases/latest).
+2. Open the APK. Android asks you to allow installs from your browser or file manager the first time.
+3. If Play Protect offers to scan the app, let it. I've only installed the app over USB so far, so I don't know exactly what it shows for a downloaded copy. The app doesn't use accessibility or read your messages, so you shouldn't need to pause Play Protect.
+4. Switch the printer on, open the app and allow **Nearby devices** when it asks. Leave Bluetooth on.
 
 You don't need to pair the printer in Android's Bluetooth settings. If the app can't find it, check that no other phone is connected to it.
 
-To update, install the new APK over the old one. Uninstalling first deletes your saved notes.
+Updates install over the top of the old version and keep your notes. Uninstalling the app deletes them.
+
+### Checking the APK (optional)
+
+I build the releases on my own PC. You can check that your download matches:
+
+- **Checksum:** compare the file's SHA-256 with the one in `SHA256SUMS.txt` on the release page.
+- **Signing key:** `apksigner verify --print-certs` should show the SHA-256 certificate digest `1ca607fed27027221c1bcf55402c6d3d47e9c6132c83ca11f1ab6e6fc3cdf2ab`.
 
 ## What's been tested
 
@@ -51,4 +59,10 @@ Settings has an "Issues and ideas" list for writing down problems while you use 
 - The printer protocol is ported from [thermal-printer-ble](https://github.com/mvidner/thermal-printer-ble) by Martin Vidner (MIT).
 - The stickers are from [OpenMoji](https://openmoji.org) (CC BY-SA 4.0), cropped and resized.
 
-Both notices are in [`licenses/`](licenses). This project has no connection to Lidl or the makers of the official app.
+Both notices are in [`licenses/`](licenses).
+
+## Licence
+
+The code is under the [MIT licence](LICENSE). The stickers keep their own licence, CC BY-SA 4.0.
+
+This project has no connection to Lidl or the makers of the official app.
