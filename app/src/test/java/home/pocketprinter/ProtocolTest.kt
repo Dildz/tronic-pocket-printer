@@ -79,6 +79,17 @@ class ProtocolTest {
         dir.deleteRecursively()
     }
 
+    @Test fun issues() {
+        val file = java.io.File.createTempFile("issues", ".json").apply { delete() }
+        val issues = Issues(file)
+        assertTrue(issues.all().isEmpty())
+        val a = Issue(1, "Problem", "It \"broke\"\nż", "2026-12-29 11:00", "2.0", error = "x")
+        issues.add(a); issues.add(a.copy(id = 2, kind = "Idea"))
+        issues.delete(2)
+        assertEquals(listOf(a), issues.all())
+        file.delete()
+    }
+
     @Test fun templateIdsAreUnique() = assertEquals(TEMPLATES.size, TEMPLATES_BY_ID.size)
 
     @Test fun packets() {

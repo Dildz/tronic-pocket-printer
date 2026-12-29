@@ -28,6 +28,21 @@ class Printing(private val activity: ComponentActivity) {
         get() = level.intValue
         set(value) { level.intValue = value; settings.edit { putInt("darkness", value) } }
 
+    /** The latest error in the last day, to go with a problem report. */
+    fun lastError(): String {
+        val recent = System.currentTimeMillis() - settings.getLong("errorTime", 0) < 24 * 3600_000
+        return if (recent) settings.getString("error", "").orEmpty() else ""
+    }
+
+    fun catchCrashes() {
+        val before = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, e ->
+            // commit, as the app is about to die
+            settings.edit(commit = true) { putString("error", "Crash: " + Log.getStackTraceString(e).take(1500)).putLong("errorTime", System.currentTimeMillis()) }
+            before?.uncaughtException(thread, e)
+        }
+    }
+
     private var pending: (suspend () -> Unit)? = null
     private val permissions = activity.registerForActivityResult(RequestMultiplePermissions()) { granted ->
         if (granted.values.all { it }) pending?.let(::start)
@@ -68,6 +83,7 @@ class Printing(private val activity: ComponentActivity) {
             } catch (e: Exception) {
                 Log.e("PocketPrinter", "failed", e)
                 message = e.message ?: "Something went wrong"
+                settings.edit { putString("error", e.message ?: e.toString()).putLong("errorTime", System.currentTimeMillis()) }
             } finally {
                 busy = false
             }

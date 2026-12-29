@@ -197,7 +197,9 @@ private fun BannerEditor(banner: Banner, note: Note, closer: Boolean) {
     val haptics = LocalHapticFeedback.current
     var held by remember { mutableStateOf<ClosedFloatingPointRange<Float>?>(null) } // the view stays still during a drag
     val span = banner.span()
-    val view = held ?: (span.start - 50..span.endInclusive + 50) // room to drag past the ends
+    // Room to drag the widest sticker past either end of the text
+    val room = banner.placed().maxOfOrNull { 2 * note.reach(it).x + 2 * GAP } ?: 50f
+    val view = held ?: (minOf(span.start - 50, -room)..maxOf(span.endInclusive + 50, banner.words.width + room))
     val length = view.endInclusive - view.start
     val now by rememberUpdatedState(view)
     val accent = MaterialTheme.colorScheme.primary

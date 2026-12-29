@@ -5,6 +5,8 @@ import androidx.compose.ui.geometry.Offset
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import kotlin.math.roundToInt
 
 class Page(val file: Long, val items: List<Item>, val height: Int)
@@ -53,7 +55,7 @@ fun File.writeSafely(text: String) {
     parentFile?.mkdirs()
     val temp = File("$path.new")
     temp.writeText(text)
-    if (!temp.renameTo(this)) throw java.io.IOException("can't save $name")
+    Files.move(temp.toPath(), toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
 }
 
 /** One file per note, named after when it was started. */

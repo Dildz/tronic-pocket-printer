@@ -20,7 +20,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,29 +43,27 @@ class MainActivity : ComponentActivity() {
             try { if (bannerFile.exists()) load(bannerFile.readText()) } catch (e: Exception) { Log.e("PocketPrinter", "can't read banner", e) }
         }
     }
+    private val look by lazy { Look(applicationContext) }
+    private val issues by lazy { Issues(filesDir.resolve("issues.json")) }
+    private val version by lazy { packageManager.getPackageInfo(packageName, 0).versionName.orEmpty() }
     private var shared by mutableStateOf<Uri?>(null) // a picture sent from another app
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val bars = SystemBarStyle.light(TRANSPARENT, TRANSPARENT)
-        enableEdgeToEdge(bars, bars)
+        printing.catchCrashes()
         window.addFlags(FLAG_KEEP_SCREEN_ON) // a sleeping phone could cut a print short
         if (savedInstanceState == null) takeShared(intent)
+        banner.empty // loads the saved banner and note now, since they can't be loaded inside the snapshotFlows below
         // Saves by itself, half a second after the last change
         lifecycleScope.launch { snapshotFlow { note.page() }.drop(1).collectLatest { delay(500); withContext(Dispatchers.IO) { note.store.write(it) } } }
         lifecycleScope.launch { snapshotFlow { banner.toJson() }.drop(1).collectLatest { delay(500); withContext(Dispatchers.IO) { bannerFile.writeSafely(it) } } }
         setContent {
-            MaterialTheme(
-                lightColorScheme(
-                    primary = Color(0xFFE8685C), background = Color(0xFFF5F6FA), secondaryContainer = Color(0xFFFFDAD5),
-                    surfaceContainerHighest = Color(0xFFFFE6E2),
-                )
-            ) {
+            AppTheme(look, ::setBars) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     var screen by rememberSaveable { mutableStateOf("home") }
                     LaunchedEffect(shared) { if (shared != null) screen = "photo" }
                     LaunchedEffect(screen) { if (!printing.busy) printing.message = "" }
-                    BackHandler(screen != "home") { screen = "home" }
+                    BackHandler(screen != "home") { screen = if (screen == "issues") "settings" else "home" }
                     Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(16.dp)) {
                         when (screen) {
                             "photo" -> PhotoScreen(printing, shared, { shared = null }) { screen = "home" }
@@ -72,12 +71,19 @@ class MainActivity : ComponentActivity() {
                             "notes" -> MyNotesScreen(note, { screen = "home" }) { screen = "note" }
                             "templates" -> TemplateScreen(note, { screen = "home" }) { screen = "note" }
                             "banner" -> BannerScreen(printing, note, banner) { screen = "home" }
+                            "settings" -> SettingsScreen(printing, look, version, { screen = "home" }) { screen = "issues" }
+                            "issues" -> IssuesScreen(issues, version, printing::lastError) { screen = "settings" }
                             else -> HomeScreen(printing) { screen = it }
                         }
                     }
                 }
             }
         }
+    }
+
+    private fun setBars(dark: Boolean) {
+        val style = SystemBarStyle.auto(TRANSPARENT, TRANSPARENT) { dark }
+        enableEdgeToEdge(style, style)
     }
 
     override fun onStop() {
@@ -106,9 +112,12 @@ fun HomeScreen(printing: Printing, open: (String) -> Unit) {
     val connected by printing.printer.connected.collectAsState()
     val status by printing.printer.status.collectAsState()
     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-        Text("Pocket Printer", fontSize = 24.sp, fontWeight = FontWeight.Bold)
-        if (!connected) Button(printing::connect, enabled = !printing.busy) { Text("Connect") }
-        else Text(status?.let { "🔋 ${it.battery}%" } ?: "Connected")
+        Text("Pocket Printer", fontSize = 21.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (!connected) Button(printing::connect, enabled = !printing.busy) { Text("Connect") }
+            else Text(status?.let { "🔋 ${it.battery}%" } ?: "Connected")
+            TextButton({ open("settings") }, Modifier.semantics { contentDescription = "Settings" }, contentPadding = PaddingValues(4.dp)) { Text("⚙️", fontSize = 24.sp) }
+        }
     }
     val warning = when {
         status?.noPaper == true -> "Close the lid and check the paper"
@@ -127,12 +136,12 @@ fun HomeScreen(printing: Printing, open: (String) -> Unit) {
         Tile("⭐", "Stickers", Modifier.weight(1f).fillMaxHeight()) { open("stickers") }
         Tile("🎉", "Banner", Modifier.weight(1f).fillMaxHeight()) { open("banner") }
     }
-    TextButton(printing::printTestSheet, enabled = !printing.busy) { Text("Print test sheet (12 cm)") }
+    Tile("📚", "My notes", Modifier.fillMaxWidth().height(110.dp)) { open("notes") }
 }
 
 @Composable
 private fun Tile(icon: String, label: String, modifier: Modifier, onClick: () -> Unit) {
-    Card(onClick, modifier, shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(Color.White)) {
+    Card(onClick, modifier, shape = RoundedCornerShape(20.dp), colors = CardDefaults.cardColors(MaterialTheme.colorScheme.surface)) {
         Column(Modifier.fillMaxSize(), Arrangement.Center, Alignment.CenterHorizontally) {
             Text(icon, fontSize = 34.sp)
             Text(label, fontWeight = FontWeight.SemiBold)
